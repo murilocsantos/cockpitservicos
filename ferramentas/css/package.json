@@ -1,0 +1,1 @@
+{ "name": "cockpit-css", "private": true, "description": "Gera o CSS do Tailwind do Index.html", "devDependencies": { "tailwindcss": "3.4.19" } }

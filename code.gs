@@ -3,7 +3,7 @@
 //  Página4 (lista de MIT013) --sincronização--> Página6 (base do site)
 //  Tipos: PROJETO = Implantação Tradicional | ACT = Serviço Recorrente | BANCO_HORAS
 // =========================================================================
-var ID_PLANILHA_MATRIZ = "1VINOb86btkhi_BAL2fFlgfESTuldr84Zmc-neVViKhY";
+var ID_PLANILHA_MATRIZ = "1HGV7n8l8SzaS9ijYVZ4lYwKxZMHZSEet1Dr8qKhycro"; // anterior: 1P1ias41NcOz2PdY8JJDyqzOh_-GT4ztgMlSS4n_kRB8
 
 // Retângulo lido de cada aba [linhas, colunas] (nunca a aba inteira). Se o template crescer, aumente aqui.
 var BLOCOS = {
@@ -29,12 +29,17 @@ var PROP_SYNC_MODO = 'SYNC_MODO', PROP_SYNC_INICIO = 'SYNC_INICIO';
 var PROP_VERSAO_BASE = 'VERSAO_BASE';
 var DIAG_LINHA = 0; // diagnosticar(): 0 = todas as linhas da Página4; n = só a linha n (com células brutas e preview)
 
+// Memória da execução: cada chamada do site é uma execução nova do script. O que a mesma chamada pede várias vezes
+// (planilha, abas, listas do cache, tabela de projetos) é aberto/lido uma vez só. Nada daqui passa para outra chamada.
+var MEMO_ = { ss: null, abas: {}, cache: {}, versoes: null, tabela: null, trava: 0, tocadas: {} };
 function getPlanilhaMatriz() {
-  try { const ss = SpreadsheetApp.getActiveSpreadsheet(); if (ss) return ss; } catch (e) {}
-  return SpreadsheetApp.openById(ID_PLANILHA_MATRIZ);
+  if (MEMO_.ss) return MEMO_.ss;
+  try { const ss = SpreadsheetApp.getActiveSpreadsheet(); if (ss) return (MEMO_.ss = ss); } catch (e) {}
+  return (MEMO_.ss = SpreadsheetApp.openById(ID_PLANILHA_MATRIZ));
 }
 
 function doGet() {
+  urlCockpit_(); // guarda o link publicado (/exec) para os convites
   return HtmlService.createTemplateFromFile('Index').evaluate()
     .setTitle('Central de Serviços - São Paulo')
     .setSandboxMode(HtmlService.SandboxMode.IFRAME)
@@ -181,13 +186,45 @@ function cacheGet_(chave) {
 }
 
 function cacheRemove_(chave) {
+  delete MEMO_.cache[chave];
+  const aba = abaDoCache_(chave);
+  if (aba) return novaVersaoAbas_([aba]); // cache por versão da aba: a versão nova já descarta o antigo
+  cacheApagar_(chave);
+}
+function cacheApagar_(chave) {
   const cache = CacheService.getScriptCache(), n = parseInt(cache.get(chave + '_n'), 10);
   if (!n) return;
   try { cache.removeAll([chave + '_n'].concat(Array.from({ length: n }, (x, i) => chave + '_' + i))); } catch (e) {}
 }
 
+// ---- Cache por aba. A chave leva a versão da aba; toda trava que mexe na aba grava (flush) e só então muda a versão.
+// Assim uma leitura antiga guardada no cache nunca é servida depois de uma gravação (fica numa versão que ninguém mais pede).
+var CACHE_POR_ABA_ = null;
+function abaDoCache_(chave) {
+  if (!CACHE_POR_ABA_) {
+    CACHE_POR_ABA_ = {};
+    [[CACHE_ACESSOS, ABA_ACESSOS], [CACHE_VINCULOS, ABA_VINCULOS], [CACHE_COMPLEMENTARES, ABA_COMPLEMENTARES], [CACHE_ENCERRAMENTOS, ABA_ENCERRAMENTOS],
+     [CACHE_RECURSOS, ABA_RECURSOS], [CACHE_AGENDAS, ABA_AGENDAS], [CACHE_CATALOGO_DOCS, ABA_CATALOGO_DOCS], [CACHE_DOCS_PROJETO, ABA_DOCS_PROJETO],
+     [CACHE_PRODUTOS, ABA_PRODUTOS]].forEach(x => { CACHE_POR_ABA_[x[0]] = x[1]; });
+  }
+  return CACHE_POR_ABA_[chave] || '';
+}
+const propVersaoAba_ = aba => 'VER_' + String(aba).normalize('NFD').replace(/[^A-Za-z0-9]/g, '');
+function versaoAba_(aba) {
+  if (!MEMO_.versoes) { try { MEMO_.versoes = PropertiesService.getScriptProperties().getProperties() || {}; } catch (e) { MEMO_.versoes = {}; } }
+  return MEMO_.versoes[propVersaoAba_(aba)] || '0';
+}
+function novaVersaoAbas_(abas) {
+  if (!abas.length) return;
+  const props = PropertiesService.getScriptProperties(), v = Date.now() + '' + Math.floor(Math.random() * 1000);
+  abas.forEach(a => { props.setProperty(propVersaoAba_(a), v); if (MEMO_.versoes) MEMO_.versoes[propVersaoAba_(a)] = v; });
+  MEMO_.cache = {};
+}
+
 function limparCache() {
   soEditor_();
+  abaDoCache_('');
+  novaVersaoAbas_(Object.keys(CACHE_POR_ABA_).map(k => CACHE_POR_ABA_[k]));
   marcarNovaVersaoBase_();
   return "Cache da tabela limpo.";
 }
@@ -604,7 +641,8 @@ function extrairCampos_(mit) {
       planejado: faixa(input, 28, "S", "U", ehValorSemaforo) || buscarPorRotulo(input, "SEMÁFORO PLANEJADO", ehValorSemaforo, 40) || textoFaixa(input, 28, "S", "U")
     };
     Object.assign(c, {
-      contrato: tap ? juntar(getVal(tap, 6, "C"), getVal(tap, 6, "D"), " / ") : "-",
+      // Só o C6: o 2º código (D6) não é mais lido. Contrato a mais vira "projeto complementar" no cadastro.
+      contrato: T(6, "C"),
       cliente: T(7, "C"), descricao: T(8, "C"), valor: T(9, "C"), gpp: T(5, "G"), cpgp: T(6, "G"),
       dataAtualizacao: txt(getVal(input, 11, "S")), dataGoLive: txt(getVal(input, 25, "V")),
       realizado: fmtPct(getVal(input, 16, "S")), planejado: fmtPct(getVal(input, 17, "S")),
@@ -716,11 +754,13 @@ function lerProjetosDaPlanilha_() {
  * Uso interno: o site recebe só os projetos liberados para a pessoa (getProjetosCompacto).
  */
 function tabelaCompacta_() {
-  const versao = versaoTabela_(), chave = CHAVE_CACHE_TABELA + '_' + versao, cacheado = cacheGet_(chave);
-  if (cacheado) try { return JSON.parse(cacheado); } catch (e) {}
+  const versao = versaoTabela_();
+  if (MEMO_.tabela && MEMO_.tabela.versao === versao) return MEMO_.tabela;
+  const chave = CHAVE_CACHE_TABELA + '_' + versao, cacheado = cacheGet_(chave);
+  if (cacheado) try { return (MEMO_.tabela = JSON.parse(cacheado)); } catch (e) {}
   const projetos = lerProjetosDaPlanilha_(), campos = projetos.length ? Object.keys(projetos[0]) : [];
   const compacto = { versao: versao, campos: campos, linhas: projetos.map(p => campos.map(c => p[c])) };
-  if (projetos.length) cachePut_(chave, JSON.stringify(compacto), CACHE_TABELA_SEG); // lista vazia não vai para o cache
+  if (projetos.length) { cachePut_(chave, JSON.stringify(compacto), CACHE_TABELA_SEG); MEMO_.tabela = compacto; } // lista vazia não vai para o cache
   return compacto;
 }
 
@@ -1137,6 +1177,7 @@ function dispararDashboardParaProjeto(ref, modelo, layoutMit007, arquivoMit007) 
     if (ANEXAR_PPTX_NO_EMAIL) opcoes.attachments = [exportarMit007_(arq.arquivo, "pptx").setName(arq.nome + ".pptx")];
     GmailApp.sendEmail(destinatarios, assunto, texto, opcoes);
     apagarTempMit007_(arq.arquivo);
+    registrarEnvioMit007_(ref, u); // documentação: MIT007 enviada hoje (não impede o envio se falhar)
   } else {
     GmailApp.sendEmail(destinatarios, assunto, texto, { htmlBody: montarHtmlDashboard(d) });
   }
@@ -1614,7 +1655,8 @@ function pngParaEnvioMit007_(d, modelo, arquivo) {
 //    Esqueceu a senha? Rode redefinirSenhaAdmin() no editor: o próximo admin a entrar cria outra.
 // =========================================================================
 var ABA_ACESSOS = 'Acessos', ABA_VINCULOS = 'Vínculos', ABA_LOG = 'Log';
-var CAB_ACESSOS = ['ID', 'NOME', 'E-MAIL', 'CARGO', 'ATIVO', 'GPP (ID)', 'CRIADO EM', 'CRIADO POR', 'ÚLTIMO ACESSO', 'CONVITE'];
+var CAB_ACESSOS = ['ID', 'NOME', 'E-MAIL', 'CARGO', 'ATIVO', 'GPP (ID)', 'CRIADO EM', 'CRIADO POR', 'ÚLTIMO ACESSO', 'CONVITE', 'VALORES', 'VISUALIZAÇÃO'];
+var MODOS_VISUAL = ['auto', 'cards', 'lista']; // como cada pessoa vê as tabelas (coluna VISUALIZAÇÃO; vazio = auto)
 var CAB_VINCULOS = ['ID MIT013', 'E-MAIL', 'STATUS', 'ORIGEM', 'POR', 'EM'];
 var CAB_LOG = ['DATA', 'USUÁRIO', 'AÇÃO', 'DETALHE'];
 var CARGOS = ['ADMIN', 'GPP', 'CP', 'OUTROS'];
@@ -1667,20 +1709,70 @@ function normalizarEmails_(texto) {
 function comTrava_(fn) {
   let l = null;
   try { l = LockService.getDocumentLock(); } catch (e) {}
-  if (!l) return fn();
+  if (!l) return dentroDaTrava_(fn);
   if (!l.tryLock(15000)) throw new Error("O sistema está ocupado. Tente novamente em instantes.");
-  try { return fn(); } finally { l.releaseLock(); }
+  try { return dentroDaTrava_(fn); } finally { l.releaseLock(); }
+}
+function dentroDaTrava_(fn) {
+  const primeira = !MEMO_.trava;
+  if (primeira) { MEMO_.tocadas = {}; MEMO_.cache = {}; }
+  MEMO_.trava++;
+  try { return fn(); }
+  finally {
+    MEMO_.trava--;
+    if (primeira) {
+      abaDoCache_('');
+      const cacheadas = {};
+      Object.keys(CACHE_POR_ABA_).forEach(k => { cacheadas[CACHE_POR_ABA_[k]] = 1; });
+      const mexidas = Object.keys(MEMO_.tocadas).filter(a => cacheadas[a]);
+      MEMO_.tocadas = {};
+      if (mexidas.length) {
+        try { SpreadsheetApp.flush(); } catch (e) {} // grava antes de mudar a versão (e antes de soltar a trava)
+        novaVersaoAbas_(mexidas);
+      }
+    }
+  }
 }
 
 function abaCockpit_(nome, cab) {
+  if (MEMO_.trava) MEMO_.tocadas[nome] = 1;
+  const m = MEMO_.abas[nome];
+  if (m && m.n >= cab.length) return m.sh;
   const ss = getPlanilhaMatriz();
   let sh = ss.getSheetByName(nome);
   if (!sh) {
     sh = ss.insertSheet(nome);
     sh.getRange(1, 1, 1, cab.length).setValues([cab]).setFontWeight('bold').setBackground('#002233').setFontColor('#ffffff');
     sh.setFrozenRows(1);
+  } else {
+    // Coluna nova no código (ex.: VALOR HORA, VALORES): o cabeçalho ganha a coluna sozinho, sem mexer nos dados.
+    const lc = sh.getLastColumn();
+    if (lc < cab.length) sh.getRange(1, lc + 1, 1, cab.length - lc).setValues([cab.slice(lc)]).setFontWeight('bold').setBackground('#002233').setFontColor('#ffffff');
   }
+  MEMO_.abas[nome] = { sh: sh, n: cab.length };
   return sh;
+}
+
+/** Apaga linhas (números da planilha) de baixo para cima, juntando as vizinhas numa chamada só. */
+function apagarLinhas_(sh, linhas) {
+  const l = linhas.filter((x, i, a) => x > 1 && a.indexOf(x) === i).sort((a, b) => b - a);
+  for (let i = 0; i < l.length;) {
+    let j = i;
+    while (j + 1 < l.length && l[j + 1] === l[j] - 1) j++;
+    sh.deleteRows(l[j], i === j ? 1 : j - i + 1);
+    i = j + 1;
+  }
+  return l.length;
+}
+/** Regrava linhas inteiras: pares [linha da planilha, valores]; vizinhas vão numa chamada só. */
+function gravarLinhas_(sh, pares, nCols) {
+  const p = pares.slice().sort((a, b) => a[0] - b[0]);
+  for (let i = 0; i < p.length;) {
+    let j = i;
+    while (j + 1 < p.length && p[j + 1][0] === p[j][0] + 1) j++;
+    sh.getRange(p[i][0], 1, j - i + 1, nCols).setValues(p.slice(i, j + 1).map(x => x[1]));
+    i = j + 1;
+  }
 }
 
 function registrarLog_(acao, detalhe) {
@@ -1700,7 +1792,9 @@ function lerAcessos_() {
   return sh.getRange(2, 1, n - 1, CAB_ACESSOS.length).getValues().map((r, i) => ({
     _row: i + 2, id: txt(r[0]), nome: txt(r[1]), email: txt(r[2]).toLowerCase(),
     cargo: CARGOS.indexOf(txt(r[3]).toUpperCase()) > -1 ? txt(r[3]).toUpperCase() : 'CP',
-    ativo: ativo_(r[4]), gppId: txt(r[5]), criadoEm: fmt(r[6]), criadoPor: txt(r[7]), ultimoAcesso: fmt(r[8]), convite: txt(r[9])
+    ativo: ativo_(r[4]), gppId: txt(r[5]), criadoEm: fmt(r[6]), criadoPor: txt(r[7]), ultimoAcesso: fmt(r[8]), convite: txt(r[9]),
+    valores: ativo_(r[10]), // pode abrir a tela de valores (e ver/editar o valor hora dos recursos)
+    visual: MODOS_VISUAL.indexOf(txt(r[11]).toLowerCase()) > -1 ? txt(r[11]).toLowerCase() : 'auto'
   })).filter(a => a.email);
 }
 
@@ -1715,10 +1809,13 @@ function lerVinculos_() {
 }
 
 function lerComCache_(chave, ler) {
-  const bruto = cacheGet_(chave);
-  if (bruto) try { return JSON.parse(bruto); } catch (e) {}
+  if (MEMO_.cache[chave]) return MEMO_.cache[chave];
+  const aba = abaDoCache_(chave), k = aba ? chave + '@' + versaoAba_(aba) : chave; // versão lida ANTES dos dados
+  const bruto = cacheGet_(k);
+  if (bruto) try { return (MEMO_.cache[chave] = JSON.parse(bruto)); } catch (e) {}
   const lista = ler();
-  cachePut_(chave, JSON.stringify(lista), CACHE_ACESSOS_SEG);
+  cachePut_(k, JSON.stringify(lista), CACHE_ACESSOS_SEG);
+  if (!MEMO_.trava) MEMO_.cache[chave] = lista;
   return lista;
 }
 const acessosRapido_ = () => lerComCache_(CACHE_ACESSOS, lerAcessos_);
@@ -1746,6 +1843,20 @@ function projetosVisiveis_(u) {
   const vis = {};
   vinculosRapido_().forEach(v => { if (v.status === 'ATIVO' && emails[v.email]) vis[v.mitId] = 1; });
   return vis;
+}
+
+/** A pessoa vê o projeto (vis = projetosVisiveis_)? O complementar segue o projeto principal dele. */
+function podeVerProjeto_(vis, id, compl) {
+  if (!vis || vis[id]) return true;
+  const c = (compl || complementaresPorId_())[id];
+  return !!(c && vis[c.principal]);
+}
+
+/** Pode abrir a tela de valores (e ver/editar valor hora)? Conferido no servidor a cada chamada. */
+function exigirValores_() {
+  const u = exigirUsuario_();
+  if (!u.valores) throw new Error("Você não tem acesso à tela de valores. Peça a um administrador.");
+  return u;
 }
 
 // ---- Quem está acessando
@@ -1804,12 +1915,25 @@ function marcarUltimoAcesso_(u) {
 function iniciarCockpit() {
   const r = identificar_();
   if (r.status !== 'ok') {
+    if (r.status === 'sem_acesso') registrarNegado_(r.email);
     const admins = r.status === 'sem_email' ? [] : acessosRapido_().filter(a => a.cargo === 'ADMIN' && a.ativo).map(a => ({ nome: a.nome, email: a.email }));
     return { status: r.status, email: r.email || '', admins: admins };
   }
   const u = r.usuario;
   marcarUltimoAcesso_(u);
-  return { status: 'ok', usuario: { nome: u.nome, email: u.email, cargo: u.cargo }, contaServidor: emailDono_(), dados: getProjetosCompacto() };
+  return { status: 'ok', usuario: { nome: u.nome, email: u.email, cargo: u.cargo, valores: !!u.valores, visual: u.visual || 'auto' }, contaServidor: emailDono_(), dados: getProjetosCompacto() };
+}
+
+/** Guarda como a pessoa prefere ver as tabelas (auto | cards | lista): vale nos próximos acessos, em qualquer computador. */
+function preferenciaSalvarVisual(modo) {
+  const u = exigirUsuario_(), m = txt(modo).toLowerCase();
+  if (MODOS_VISUAL.indexOf(m) < 0) throw new Error("Modo de visualização inválido.");
+  comTrava_(() => {
+    const a = lerAcessos_().find(x => x.email === u.email);
+    if (a) abaCockpit_(ABA_ACESSOS, CAB_ACESSOS).getRange(a._row, 12).setValue(m);
+  });
+  cacheRemove_(CACHE_ACESSOS); // só a lista em cache; não muda a versão dos acessos (ninguém precisa recarregar)
+  return m;
 }
 
 // ---- Planilha da pessoa
@@ -1922,7 +2046,7 @@ function removerVinculos_(filtro) {
   let n = 0;
   comTrava_(() => {
     const sh = abaCockpit_(ABA_VINCULOS, CAB_VINCULOS);
-    lerVinculos_().filter(filtro).sort((a, b) => b._row - a._row).forEach(v => { sh.deleteRow(v._row); n++; });
+    n = apagarLinhas_(sh, lerVinculos_().filter(filtro).map(v => v._row));
   });
   if (n) acessosMudaram_();
   return n;
@@ -1931,8 +2055,89 @@ function removerVinculos_(filtro) {
 // =========================================================================
 // CP: CADASTRO, EDIÇÃO E REMOÇÃO DE PROJETOS (chamados pelo site)
 // =========================================================================
+// =========================================================================
+// PROJETOS COMPLEMENTARES (cliente com mais de um contrato)
+//  Ao cadastrar uma MIT013 de um cliente que já tem projeto com outro código, o site pergunta se é um projeto novo.
+//  "Não" = complementar: fica só na aba "Complementares" (ID da MIT013, código, cliente e o projeto principal).
+//  Não entra na Página4: não vira card, a MIT013 dele não é sincronizada e nenhum outro dado é lido.
+//  Serve para receber horas no planejamento de agenda; quem vê o principal vê o complementar.
+// =========================================================================
+var ABA_COMPLEMENTARES = 'Complementares';
+var CAB_COMPLEMENTARES = ['ID MIT013', 'CÓDIGO', 'CLIENTE', 'CÓDIGO CLIENTE', 'PRINCIPAL (ID MIT013)', 'CADASTRADO POR', 'CADASTRADO EM'];
+var CACHE_COMPLEMENTARES = 'complementares_v1';
+
+function lerComplementares_() {
+  const sh = abaCockpit_(ABA_COMPLEMENTARES, CAB_COMPLEMENTARES), n = sh.getLastRow();
+  if (n < 2) return [];
+  return sh.getRange(2, 1, n - 1, CAB_COMPLEMENTARES.length).getValues().map((r, i) => ({
+    _row: i + 2, id: txt(r[0]), codigo: txt(r[1]), cliente: txt(r[2]), codigoCliente: txt(r[3]), principal: txt(r[4])
+  })).filter(c => c.id && c.principal);
+}
+const complementaresRapido_ = () => lerComCache_(CACHE_COMPLEMENTARES, lerComplementares_);
+function complementaresPorId_() { const m = {}; complementaresRapido_().forEach(c => { m[c.id] = c; }); return m; }
+
+/** Código do contrato do projeto (o que diferencia dois projetos do mesmo cliente). */
+function codigoProjeto_(p) {
+  const c = txt(p.contrato).split(' / ')[0].trim();
+  return c && c !== '-' ? c : (txt(p.codigoPsa) && txt(p.codigoPsa) !== '-' ? txt(p.codigoPsa) : '-');
+}
+
+/** Mesmo cliente: pelo código do cliente quando os dois têm; senão pelo nome (sem acento, maiúsculas e espaços). */
+function mesmoCliente_(a, b) {
+  const cod = v => { const s = txt(v); return s && s !== '-' ? s.toUpperCase() : ''; };
+  if (cod(a.codigoCliente) && cod(b.codigoCliente)) return cod(a.codigoCliente) === cod(b.codigoCliente);
+  const n = v => { const s = normNome_(v); return s && s !== '-' ? s : ''; };
+  return !!n(a.cliente) && n(a.cliente) === n(b.cliente);
+}
+
+/** Projetos principais (da base) do mesmo cliente com outro código. */
+function projetosDoMesmoCliente_(campos, id) {
+  const codigo = codigoProjeto_(campos);
+  return getProjetos_().filter(p => {
+    const pid = extrairIDLimpo(p.mit013);
+    return pid && pid !== id && mesmoCliente_(p, campos) && codigoProjeto_(p) !== codigo;
+  }).map(p => ({ id: extrairIDLimpo(p.mit013), codigo: codigoProjeto_(p), cliente: txt(p.cliente), descricao: txt(p.descricao), tipo: nomeTipo(p.tipo) }));
+}
+
+function nomeComplementar_(c) { return (c.cliente && c.cliente !== '-' ? c.cliente : 'Complementar') + ' (' + c.codigo + ')'; }
+
+/** Grava o complementar (só identificação + vínculo ao principal). */
+function cadastrarComplementar_(u, id, campos, principal) {
+  const c = { id: id, codigo: codigoProjeto_(campos), cliente: txt(campos.cliente), codigoCliente: txt(campos.codigoCliente), principal: principal.id };
+  comTrava_(() => {
+    if (lerComplementares_().some(x => x.id === id)) throw new Error("Esta MIT013 já está cadastrada como projeto complementar.");
+    abaCockpit_(ABA_COMPLEMENTARES, CAB_COMPLEMENTARES).appendRow([id, seguro_(c.codigo), seguro_(c.cliente), seguro_(c.codigoCliente), principal.id, u.email, new Date()]);
+  });
+  cacheRemove_(CACHE_COMPLEMENTARES);
+  cacheRemove_(PREFIXO_CACHE_MIT + id); // nada do complementar fica guardado além da identificação
+  registrarLog_('Projeto complementar cadastrado', u.email + ' · ' + nomeComplementar_(c) + ' → principal ' + principal.codigo + ' · ' + id);
+  let msg = "Contrato " + c.codigo + " cadastrado como complementar de " + principal.codigo + " (" + principal.cliente + "). Ele não tem card: use-o no Planejamento de agendas.";
+  // Quem cadastrou só usa o complementar se enxergar o principal: se não enxerga, segue a regra de projeto existente
+  if (!podeVerProjeto_(projetosVisiveis_(u), principal.id, {})) msg += " " + projetoExistente_(u, principal.id).msg;
+  return { tipo: 'ok', aba: '', complementar: true, msg: msg };
+}
+
+/** Admin: desfaz um complementar (as horas já lançadas nele continuam na aba Agendas). */
+function adminExcluirComplementar(token, id) {
+  exigirAdmin_(token);
+  id = txt(id);
+  let c = null;
+  comTrava_(() => {
+    c = lerComplementares_().find(x => x.id === id);
+    if (!c) throw new Error("Complementar não encontrado.");
+    abaCockpit_(ABA_COMPLEMENTARES, CAB_COMPLEMENTARES).deleteRow(c._row);
+  });
+  cacheRemove_(CACHE_COMPLEMENTARES);
+  registrarLog_('Projeto complementar excluído', nomeComplementar_(c) + ' · ' + id);
+  const r = adminDados(token);
+  r.aviso = "Complementar " + c.codigo + " excluído. A MIT013 pode ser cadastrada de novo.";
+  return r;
+}
+
 /**
- * d: { mit013 (obrigatório), drive, painel, emails }.
+ * d: { mit013 (obrigatório), drive, painel, emails, decisao?, principal? }.
+ * Cliente que já tem projeto com outro código: devolve { tipo: 'pergunta', candidatos } e o site chama de novo com
+ * decisao = 'novo' (projeto independente) ou 'complementar' (+ principal = ID do projeto principal).
  * Devolve { tipo: 'ok' | 'aviso', msg, aba } (aba = tipo do projeto, para o site abrir a aba certa).
  */
 function projetoCadastrar(d) {
@@ -1943,6 +2148,11 @@ function projetoCadastrar(d) {
   const drive = linkOpcional_(d.drive, "Link do Drive"), painel = linkOpcional_(d.painel, "Link do painel de pendências");
   const em = normalizarEmails_(d.emails);
   if (em.invalidos.length) throw new Error("E-mail(s) inválido(s): " + em.invalidos.join(", "));
+  const decisao = txt(d.decisao);
+  if (decisao && ['novo', 'complementar'].indexOf(decisao) < 0) throw new Error("Resposta inválida. Atualize a página e tente de novo.");
+
+  const jaCompl = complementaresPorId_()[id];
+  if (jaCompl) return { tipo: 'aviso', aba: '', msg: "Esta MIT013 já está cadastrada como contrato complementar (" + jaCompl.codigo + "). Ela aparece no Planejamento de agendas." };
 
   const aba4 = getPlanilhaMatriz().getSheetByName('Página4');
   if (!aba4) throw new Error("Aba 'Página4' não encontrada na planilha base.");
@@ -1952,8 +2162,24 @@ function projetoCadastrar(d) {
   const ss = abrirMit013_(id);
   if (u.cargo !== 'ADMIN') exigirPlanilhaDaPessoa_(id, u.email);
   reconhecerMit013_(ss);
-  const mit = lerMIT013_(id, ss), campos = extrairCampos_(mit);
+  // 2ª chamada (depois da pergunta): reaproveita a leitura da 1ª
+  let mit = null;
+  const bruto = decisao ? cacheGet_(PREFIXO_CACHE_MIT + id) : null;
+  if (bruto) try { mit = JSON.parse(bruto); } catch (e) {}
+  if (!mit) mit = lerMIT013_(id, ss);
+  const campos = extrairCampos_(mit);
   cachePut_(PREFIXO_CACHE_MIT + id, JSON.stringify(mit), CACHE_MIT_SEG); // o primeiro preview já sai rápido
+
+  // Cliente com projeto de outro código: pergunta antes de cadastrar
+  const candidatos = projetosDoMesmoCliente_(campos, id);
+  if (candidatos.length && !decisao)
+    return { tipo: 'pergunta', candidatos: candidatos, novo: { codigo: codigoProjeto_(campos), cliente: txt(campos.cliente), tipo: nomeTipo(campos.tipo) } };
+  if (decisao === 'complementar') {
+    if (!candidatos.length) throw new Error("Não há outro projeto deste cliente na base para vincular. Cadastre como projeto novo.");
+    const principal = candidatos.length === 1 && !txt(d.principal) ? candidatos[0] : candidatos.find(c => c.id === txt(d.principal));
+    if (!principal) throw new Error("Escolha a qual projeto principal este contrato fica vinculado.");
+    return cadastrarComplementar_(u, id, campos, principal);
+  }
 
   const entrada = { link: 'https://docs.google.com/spreadsheets/d/' + id + '/edit', drive: drive, email: em.validos.join(', '), painel: painel, id: id };
   let duplicado = false;
@@ -1965,6 +2191,12 @@ function projetoCadastrar(d) {
   if (duplicado) return projetoExistente_(u, id);
   if (!gravou) acrescentarPagina4_(aba4, entrada, u.email); // sincronização em andamento: entra na próxima rodada
   gravarVinculo_(id, u.email, 'ATIVO', 'cadastrou', u.email);
+  // Documentação: produtos escolhidos no cadastro + obrigatórios das quatro fases (não impede o cadastro se falhar)
+  try {
+    const prods = normalizarProdutos_(d.produtos || []);
+    if (prods.length) comTrava_(() => gravarProdutos_(id, prods, u.email));
+    garantirDocsComTrava_(id, txt(campos.tipo));
+  } catch (e) { registrarLog_('Documentação não preparada no cadastro', id + ' · ' + e.message); }
   registrarLog_('Projeto cadastrado', u.email + ' · ' + campos.cliente + ' (' + nomeTipo(campos.tipo) + ') · ' + id);
   const nome = campos.cliente && campos.cliente !== '-' ? campos.cliente : 'Projeto';
   return gravou
@@ -2132,17 +2364,78 @@ function adminDados(token) {
     eu: eu.email, cargos: CARGOS,
     acessos: acessos.map(a => ({
       id: a.id, nome: a.nome, email: a.email, cargo: a.cargo, ativo: a.ativo, gppId: a.gppId, gppNome: porId[a.gppId] ? porId[a.gppId].nome : '',
-      criadoEm: a.criadoEm, ultimoAcesso: a.ultimoAcesso, convite: a.convite,
+      criadoEm: a.criadoEm, ultimoAcesso: a.ultimoAcesso, convite: a.convite, valores: a.valores,
       projetos: vinculos.filter(v => v.email === a.email && v.status === 'ATIVO').length
     })),
     vinculos: vinculos.map(v => ({ mitId: v.mitId, email: v.email, status: v.status, origem: v.origem, por: v.por, em: v.em })),
     projetos: projetos,
-    recursos: lerRecursos_().map(recursoPublico_)
+    complementares: lerComplementares_().map(c => ({ id: c.id, codigo: c.codigo, cliente: c.cliente, principal: c.principal })),
+    // valor hora só vai para quem tem acesso à tela de valores
+    recursos: lerRecursos_().map(r => eu.valores ? Object.assign(recursoPublico_(r), { valorHora: r.valorHora }) : recursoPublico_(r)),
+    euValores: !!eu.valores,
+    negados: lerNegados_().filter(n => !acessos.some(a => a.email === n.email)),
+    urlConvite: urlCockpit_()
   };
 }
 
-function urlCockpit_() { try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; } }
+// Link do Cockpit no convite. Só o link publicado (/exec) abre para todos: o /dev (teste no editor) só abre para quem
+// edita o script, e quem recebia o convite caía no "você não tem acesso" do Google.
+// O link é descoberto sozinho: sempre que alguém abre o Cockpit por um /exec, ele é guardado (implantação nova = link
+// novo guardado no primeiro acesso). Se o Google não informar o link, o admin cola em Configurações > Link dos convites.
+// URL_COCKPIT_FIXO é só o último recurso (usado quando nada foi guardado ainda).
+var URL_COCKPIT_FIXO = 'https://script.google.com/a/macros/totvs.com.br/s/AKfycbzjLSdI-CSQtlRDcznO8FKAyF6u4abCpuIeCt86uSzSojU71ATKvZUTYUaXiu5djj8b/exec';
+var PROP_URL_COCKPIT = 'URL_COCKPIT';
+function ehLinkExec_(u) { return /^https:\/\/script\.google\.com\/\S+\/exec$/.test(String(u || '')); }
+function urlCockpit_() {
+  let atual = '';
+  try { atual = String(ScriptApp.getService().getUrl() || '').replace(/[?#].*$/, ''); } catch (e) {}
+  try {
+    const props = PropertiesService.getScriptProperties();
+    if (ehLinkExec_(atual)) {
+      if (props.getProperty(PROP_URL_COCKPIT) !== atual) props.setProperty(PROP_URL_COCKPIT, atual);
+      return atual;
+    }
+    const salvo = props.getProperty(PROP_URL_COCKPIT);
+    if (ehLinkExec_(salvo)) return salvo; // nunca manda o /dev
+  } catch (e) {}
+  return ehLinkExec_(URL_COCKPIT_FIXO) ? URL_COCKPIT_FIXO : '';
+}
 
+/** Admin cola o link publicado (quando o Google não informa sozinho). */
+function adminSalvarUrlCockpit(token, url) {
+  exigirAdmin_(token);
+  const u = txt(url).replace(/[?#].*$/, '');
+  if (!ehLinkExec_(u)) throw new Error("Cole o link publicado do Cockpit: começa com https://script.google.com/ e termina em /exec (o /dev não serve).");
+  PropertiesService.getScriptProperties().setProperty(PROP_URL_COCKPIT, u);
+  registrarLog_('Link dos convites', u);
+  const d = adminDados(token);
+  d.aviso = d.urlConvite === u ? "Link dos convites salvo." : "Link salvo, mas o Google informou outro link publicado (" + d.urlConvite + "), que continua valendo.";
+  return d;
+}
+
+// ---- Tentativas de entrada sem cadastro (o admin vê o e-mail exato que o Google informou e cadastra com 1 clique)
+var PROP_NEGADOS = 'ACESSOS_NEGADOS', MAX_NEGADOS = 30;
+function lerNegados_() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(PROP_NEGADOS) || '[]'); } catch (e) { return []; } }
+function registrarNegado_(email) {
+  try {
+    const cache = CacheService.getScriptCache(), chave = 'negado_' + email;
+    if (cache.get(chave)) return; // no máximo 1 registro por hora por e-mail
+    cache.put(chave, '1', 3600);
+    const em = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm');
+    const lista = [{ email: email, em: em }].concat(lerNegados_().filter(n => n.email !== email)).slice(0, MAX_NEGADOS);
+    PropertiesService.getScriptProperties().setProperty(PROP_NEGADOS, JSON.stringify(lista));
+    registrarLog_('Acesso negado (sem cadastro)', email);
+  } catch (e) {}
+}
+/** Admin: some da lista de tentativas (ex.: e-mail de fora que não deve entrar). */
+function adminDescartarNegado(token, email) {
+  exigirAdmin_(token);
+  const e = txt(email).toLowerCase();
+  PropertiesService.getScriptProperties().setProperty(PROP_NEGADOS, JSON.stringify(lerNegados_().filter(n => n.email !== e)));
+  return adminDados(token);
+}
+
+var SEM_LINK_ = " (sem o link: abra o Cockpit uma vez pelo link publicado, que termina em /exec, e reenvie)";
 /** Convite por e-mail (sempre que alguém é cadastrado; o admin também pode reenviar). Devolve o status gravado na aba. */
 function enviarConvite_(a, por) {
   const tz = Session.getScriptTimeZone(), quando = Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy HH:mm'), url = urlCockpit_();
@@ -2158,14 +2451,15 @@ function enviarConvite_(a, por) {
           <p style="margin: 0 0 12px;">Olá, <b>${esc(a.nome)}</b>!</p>
           <p style="margin: 0 0 12px;">Seu acesso ao Cockpit foi liberado com o perfil <b>${esc(cargo)}</b>. Entre com a sua conta Google da TOTVS (<b>${esc(a.email)}</b>).</p>
           <p style="margin: 0 0 20px;">No primeiro acesso o Cockpit aparece vazio: clique em <b>Adicionar projeto</b> e cole o link da planilha MIT013 dos seus projetos.</p>
-          ${url ? `<a href="${esc(url)}" style="display: inline-block; padding: 12px 24px; background: #00DBFF; color: #002233; text-decoration: none; border-radius: 6px; font-weight: bold;">Abrir o Cockpit</a>` : ''}
+          ${url ? `<a href="${esc(url)}" style="display: inline-block; padding: 12px 24px; background: #00DBFF; color: #002233; text-decoration: none; border-radius: 6px; font-weight: bold;">Abrir o Cockpit</a>`
+            : `<p style="margin: 0;">Peça o link do Cockpit para ${esc(por)}.</p>`}
         </div>
         <div style="padding: 14px 30px; background: #f8fafc; font-size: 11px; color: #94a3b8;">Convite enviado por ${esc(por)} em ${quando}. Mensagem automática.</div>
       </div></div>`;
     const texto = "Olá, " + a.nome + "!\n\nSeu acesso ao " + NOME_APP + " foi liberado com o perfil " + cargo + ". Entre com a sua conta Google da TOTVS (" + a.email + ").\n" +
-      "No primeiro acesso, clique em 'Adicionar projeto' e cole o link da planilha MIT013 dos seus projetos.\n\n" + (url ? "Link: " + url + "\n" : "");
+      "No primeiro acesso, clique em 'Adicionar projeto' e cole o link da planilha MIT013 dos seus projetos.\n\n" + (url ? "Link: " + url + "\n" : "Peça o link do Cockpit para " + por + ".\n");
     GmailApp.sendEmail(a.email, "Seu acesso ao " + NOME_APP, texto, { htmlBody: html, name: NOME_APP });
-    return "Enviado em " + quando;
+    return "Enviado em " + quando + (url ? '' : SEM_LINK_);
   } catch (e) {
     return "Falhou em " + quando + ": " + String(e.message || e).slice(0, 150);
   }
@@ -2195,6 +2489,7 @@ function adminSalvarAcesso(token, d) {
       throw new Error("Este é o único admin ativo. Cadastre outro admin antes de mudar o cargo.");
     if (atual) {
       sh.getRange(atual._row, 2, 1, 5).setValues([[seguro_(nome), email, cargo, atual.ativo, gppId]]);
+      sh.getRange(atual._row, 11).setValue(!!d.valores);
       if (atual.cargo === 'GPP' && cargo !== 'GPP') // CPs que tinham este GPP ficam sem GPP
         lista.filter(a => a.gppId === atual.id).forEach(a => sh.getRange(a._row, 6).setValue(''));
       if (atual.email !== email) { // vínculos acompanham o novo e-mail
@@ -2203,7 +2498,7 @@ function adminSalvarAcesso(token, d) {
       }
     } else {
       novo = { id: novoId_(), nome: nome, email: email, cargo: cargo };
-      sh.appendRow([novo.id, seguro_(nome), email, cargo, true, gppId, new Date(), eu.email, '', 'enviando...']);
+      sh.appendRow([novo.id, seguro_(nome), email, cargo, true, gppId, new Date(), eu.email, '', 'enviando...', !!d.valores]);
     }
   });
   if (novo) {
@@ -2211,9 +2506,9 @@ function adminSalvarAcesso(token, d) {
     comTrava_(() => { const a = lerAcessos_().find(x => x.id === novo.id); if (a) abaCockpit_(ABA_ACESSOS, CAB_ACESSOS).getRange(a._row, 10).setValue(seguro_(aviso)); });
   }
   acessosMudaram_();
-  registrarLog_(novo ? 'Acesso criado' : 'Acesso editado', nome + ' <' + email + '> · ' + cargo + (aviso ? ' · convite: ' + aviso : ''));
+  registrarLog_(novo ? 'Acesso criado' : 'Acesso editado', nome + ' <' + email + '> · ' + cargo + (d.valores ? ' · com acesso a valores' : '') + (aviso ? ' · convite: ' + aviso : ''));
   const r = adminDados(token);
-  r.aviso = novo ? (aviso.indexOf('Enviado') === 0 ? "Acesso criado e convite enviado para " + email + "." : "Acesso criado, mas o convite não foi enviado: " + aviso) : "Acesso atualizado.";
+  r.aviso = novo ? (aviso.indexOf('Enviado') === 0 ? "Acesso criado e convite enviado para " + email + (aviso.indexOf(SEM_LINK_) > -1 ? SEM_LINK_ : '') + "." : "Acesso criado, mas o convite não foi enviado: " + aviso) : "Acesso atualizado.";
   return r;
 }
 
@@ -2226,7 +2521,7 @@ function adminReenviarConvite(token, id) {
   acessosMudaram_();
   registrarLog_('Convite reenviado', a.email + ' · ' + st);
   const r = adminDados(token);
-  r.aviso = st.indexOf('Enviado') === 0 ? "Convite reenviado para " + a.email + "." : "O convite não foi enviado: " + st;
+  r.aviso = st.indexOf('Enviado') === 0 ? "Convite reenviado para " + a.email + (st.indexOf(SEM_LINK_) > -1 ? SEM_LINK_ : '') + "." : "O convite não foi enviado: " + st;
   return r;
 }
 
@@ -2304,7 +2599,14 @@ function adminExcluirProjeto(token, id) {
   if (!achou) throw new Error("Projeto não encontrado na base.");
   removerVinculos_(v => v.mitId === id);
   cacheRemove_(PREFIXO_CACHE_MIT + id);
-  registrarLog_('Projeto excluído da base', id);
+  // os complementares do projeto saem junto (as horas lançadas continuam na aba Agendas)
+  let nCompl = 0;
+  comTrava_(() => {
+    const sh = abaCockpit_(ABA_COMPLEMENTARES, CAB_COMPLEMENTARES);
+    nCompl = apagarLinhas_(sh, lerComplementares_().filter(c => c.principal === id).map(c => c._row));
+  });
+  if (nCompl) cacheRemove_(CACHE_COMPLEMENTARES);
+  registrarLog_('Projeto excluído da base', id + (nCompl ? ' (+' + nCompl + ' complementar(es))' : ''));
   return adminDados(token);
 }
 
@@ -2360,16 +2662,17 @@ function projetoDefinirEncerramento(mitId, situacao) {
 // PLANEJAMENTO DE AGENDAS (referência: Painel MIT006, mas por horas e com todos os projetos juntos)
 //  - Recursos: cadastro próprio (consultores não precisam acessar o Cockpit). Qualquer pessoa com acesso
 //    cadastra; editar e desativar é com o admin (Configurações de Admin).
-//  - Agendas: horas por dia de um recurso num projeto (passos de 15 min, até 10h por lançamento: 8h + 2h extras).
-//    Quem vê o projeto lança e edita. A soma do dia em todos os projetos pode passar de 8h ou 10h: o Cockpit
+//  - Agendas: horas por dia de um recurso num projeto (passos de 15 min, de 15 min até 15h por lançamento).
+//    Quem vê o projeto lança e edita. A soma do dia em todos os projetos pode passar de 8h ou 15h: o Cockpit
 //    só avisa (sem bloqueio). Tipos do MIT006: NORMAL, GLOSADA (não é cobrada) e INVESTIMENTO (por conta da TOTVS).
 //  - Feriados nacionais calculados aqui (fixos + Sexta-feira Santa; Carnaval e Corpus Christi como facultativos).
 // =========================================================================
 var ABA_RECURSOS = 'Recursos', ABA_AGENDAS = 'Agendas';
-var CAB_RECURSOS = ['ID', 'NOME', 'E-MAIL', 'FUNÇÃO', 'ATIVO', 'CRIADO EM', 'CRIADO POR'];
+var CAB_RECURSOS = ['ID', 'NOME', 'E-MAIL', 'FUNÇÃO', 'ATIVO', 'CRIADO EM', 'CRIADO POR', 'VALOR HORA'];
+var VALOR_HORA_MAX = 100000, VALORES_MAX_DIAS = 732; // tela de valores: até 2 anos por consulta
 var CAB_AGENDAS = ['ID MIT013', 'RECURSO (ID)', 'DATA', 'MINUTOS', 'TIPO', 'OBSERVAÇÃO', 'POR', 'EM'];
 var TIPOS_AGENDA = ['NORMAL', 'GLOSADA', 'INVESTIMENTO'];
-var AGENDA_PASSO_MIN = 15, AGENDA_JORNADA_MIN = 480, AGENDA_MAX_MIN = 600; // 8h de jornada; 10h = 8h + 2h extras (CLT, art. 59)
+var AGENDA_PASSO_MIN = 15, AGENDA_JORNADA_MIN = 480, AGENDA_MAX_MIN = 900; // 8h de jornada; mínimo 15 min e máximo 15h por lançamento
 var AGENDA_MAX_ALTERACOES = 800, AGENDA_MAX_DIAS_CONSULTA = 400;
 var CACHE_RECURSOS = 'recursos_v1', CACHE_AGENDAS = 'agendas_v1';
 var FERIADOS_FACULTATIVOS = true; // false = não mostra Carnaval e Corpus Christi
@@ -2418,11 +2721,39 @@ function lerRecursos_() {
   const sh = abaCockpit_(ABA_RECURSOS, CAB_RECURSOS), n = sh.getLastRow();
   if (n < 2) return [];
   return sh.getRange(2, 1, n - 1, CAB_RECURSOS.length).getValues().map((r, i) => ({
-    _row: i + 2, id: txt(r[0]), nome: txt(r[1]), email: txt(r[2]).toLowerCase(), funcao: txt(r[3]), ativo: ativo_(r[4])
+    _row: i + 2, id: txt(r[0]), nome: txt(r[1]), email: txt(r[2]).toLowerCase(), funcao: txt(r[3]), ativo: ativo_(r[4]), valorHora: lerValorHora_(r[7])
   })).filter(r => r.id && r.nome);
 }
 const recursosRapido_ = () => lerComCache_(CACHE_RECURSOS, lerRecursos_);
+// Sem valor hora: o valor só sai pelas funções da tela de valores (exigirValores_) ou para admin com essa permissão.
 const recursoPublico_ = r => ({ id: r.id, nome: r.nome, email: r.email, funcao: r.funcao, ativo: r.ativo });
+
+/** Valor hora gravado na planilha: número >= 0 ou null (vazio = recurso sem valor hora). */
+function lerValorHora_(v) {
+  if (typeof v === 'number') return isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null;
+  const s = txt(v);
+  if (!s) return null;
+  const n = numValor_(s);
+  return isFinite(n) && n >= 0 && /\d/.test(s) ? Math.round(n * 100) / 100 : null;
+}
+
+/** "150,50" / "1.200,00" / "1.200" / "R$ 90" -> número (NaN se não for número). */
+function numValor_(v) {
+  let s = txt(v).replace(/R\$\s*/i, '').replace(/\s/g, '');
+  if (!/^-?[\d.,]+$/.test(s)) return NaN;
+  if (s.indexOf(',') !== -1) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ''); // "1.200" = milhar
+  return Number(s);
+}
+
+/** Valor hora digitado na tela ("150", "150,50", "R$ 1.200,00"; vazio = limpar). Devolve número ou ''. */
+function validarValorHora_(v) {
+  if (v === null || v === undefined || txt(v) === '') return '';
+  const n = typeof v === 'number' ? v : numValor_(v);
+  if (!isFinite(n) || n < 0) throw new Error("Valor hora inválido: use só números (ex.: 150,00).");
+  if (n > VALOR_HORA_MAX) throw new Error("Valor hora acima do limite (R$ " + VALOR_HORA_MAX + ").");
+  return Math.round(n * 100) / 100;
+}
 const normNome_ = s => txt(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
 
 /** Valida nome/e-mail/função e confere duplicidade (ignorando o próprio id). */
@@ -2439,10 +2770,13 @@ function validarRecurso_(d, lista, id) {
 function recursoCriar(d) {
   const u = exigirUsuario_();
   let novo = null;
+  d = d || {};
+  // valor hora: só quem tem acesso à tela de valores grava (para os demais o campo é ignorado)
+  const valorHora = u.valores ? validarValorHora_(d.valorHora) : '';
   comTrava_(() => {
-    const v = validarRecurso_(d || {}, lerRecursos_(), '');
+    const v = validarRecurso_(d, lerRecursos_(), '');
     novo = { id: novoId_(), nome: v.nome, email: v.email, funcao: v.funcao, ativo: true };
-    abaCockpit_(ABA_RECURSOS, CAB_RECURSOS).appendRow([novo.id, seguro_(v.nome), v.email, seguro_(v.funcao), true, new Date(), u.email]);
+    abaCockpit_(ABA_RECURSOS, CAB_RECURSOS).appendRow([novo.id, seguro_(v.nome), v.email, seguro_(v.funcao), true, new Date(), u.email, valorHora]);
   });
   cacheRemove_(CACHE_RECURSOS);
   registrarLog_('Recurso cadastrado', novo.nome + (novo.email ? ' <' + novo.email + '>' : ''));
@@ -2459,8 +2793,12 @@ function adminSalvarRecurso(token, d) {
     if (d.id && !atual) throw new Error("Recurso não encontrado.");
     const v = validarRecurso_(d, lista, atual ? atual.id : '');
     nome = v.nome;
-    if (atual) sh.getRange(atual._row, 2, 1, 3).setValues([[seguro_(v.nome), v.email, seguro_(v.funcao)]]);
-    else sh.appendRow([novoId_(), seguro_(v.nome), v.email, seguro_(v.funcao), true, new Date(), eu.email]);
+    // valor hora: só com acesso à tela de valores e só quando o site mandou o campo (senão o valor atual fica)
+    const mexeValor = eu.valores && Object.prototype.hasOwnProperty.call(d, 'valorHora'), valor = mexeValor ? validarValorHora_(d.valorHora) : '';
+    if (atual) {
+      sh.getRange(atual._row, 2, 1, 3).setValues([[seguro_(v.nome), v.email, seguro_(v.funcao)]]);
+      if (mexeValor) sh.getRange(atual._row, 8).setValue(valor);
+    } else sh.appendRow([novoId_(), seguro_(v.nome), v.email, seguro_(v.funcao), true, new Date(), eu.email, valor]);
   });
   cacheRemove_(CACHE_RECURSOS);
   registrarLog_(d.id ? 'Recurso editado' : 'Recurso cadastrado', nome);
@@ -2508,30 +2846,104 @@ function agendaDados(ini, fim, mitId) {
   ini = dataIso_(ini); fim = dataIso_(fim);
   if (!ini || !fim || fim < ini) throw new Error("Período inválido.");
   if ((new Date(fim) - new Date(ini)) / 864e5 > AGENDA_MAX_DIAS_CONSULTA) throw new Error("Período grande demais (máximo de " + AGENDA_MAX_DIAS_CONSULTA + " dias).");
-  const vis = projetosVisiveis_(u), id = txt(mitId), lanc = [], outros = {}, totais = { NORMAL: 0, GLOSADA: 0, INVESTIMENTO: 0 }, recsProjeto = {};
-  if (id && vis && !vis[id]) throw new Error("Você não tem acesso a este projeto.");
+  const vis = projetosVisiveis_(u), compl = complementaresPorId_(), id = txt(mitId), lanc = [], outros = {}, totais = { NORMAL: 0, GLOSADA: 0, INVESTIMENTO: 0 }, recsProjeto = {};
+  if (id && !podeVerProjeto_(vis, id, compl)) throw new Error("Você não tem acesso a este projeto.");
+  const ve = {}; // cache da visibilidade por projeto
   agendasRapido_().forEach(a => {
     if (id && a[0] === id) { totais[a[4]] += a[3]; recsProjeto[a[1]] = 1; }
     if (a[2] < ini || a[2] > fim) return;
-    if (!vis || vis[a[0]]) lanc.push(a);
+    if (!(a[0] in ve)) ve[a[0]] = podeVerProjeto_(vis, a[0], compl);
+    if (ve[a[0]]) lanc.push(a);
     else outros[a[1] + '|' + a[2]] = (outros[a[1] + '|' + a[2]] || 0) + a[3];
   });
+  // Complementares que a pessoa vê (pelo principal), com o código do principal para a tela identificar
+  const codPrincipal = {};
+  getProjetos_().forEach(p => { codPrincipal[extrairIDLimpo(p.mit013)] = codigoProjeto_(p); });
+  const complementares = Object.keys(compl).map(k => compl[k]).filter(c => codPrincipal[c.principal] && podeVerProjeto_(vis, c.id, compl))
+    .map(c => ({ id: c.id, codigo: c.codigo, cliente: c.cliente, principal: c.principal, codigoPrincipal: codPrincipal[c.principal] }));
   return {
     ini: ini, fim: fim, recursos: recursosRapido_().map(recursoPublico_), lancamentos: lanc, outros: outros, feriados: feriadosEntre_(ini, fim),
     regras: { passo: AGENDA_PASSO_MIN, jornada: AGENDA_JORNADA_MIN, maximo: AGENDA_MAX_MIN },
-    projeto: id ? { totais: totais, recursos: Object.keys(recsProjeto) } : null
+    projeto: id ? { totais: totais, recursos: Object.keys(recsProjeto) } : null,
+    complementares: complementares
   };
 }
 
 /**
+ * Exportação das agendas para Excel (o site monta o arquivo). Mesma regra de acesso do planejador:
+ * só os projetos que a pessoa vê (complementares pelo principal). Sem mitId: agenda geral.
+ * Com mitId: só esse projeto (e os complementares dele, se comComplementares).
+ * Devolve { ini, fim, projeto, linhas: [[data, cliente, código, código do principal, tipo do projeto, recurso, função, tipo, minutos, observação, lançado por, lançado em]], feriados }.
+ */
+function agendaExportar(ini, fim, mitId, comComplementares) {
+  const u = exigirUsuario_();
+  ini = dataIso_(ini); fim = dataIso_(fim);
+  if (!ini || !fim || fim < ini) throw new Error("Período inválido.");
+  if ((new Date(fim) - new Date(ini)) / 864e5 > AGENDA_MAX_DIAS_CONSULTA) throw new Error("Período grande demais (máximo de " + AGENDA_MAX_DIAS_CONSULTA + " dias).");
+  const vis = projetosVisiveis_(u), compl = complementaresPorId_(), id = txt(mitId);
+  if (id && !podeVerProjeto_(vis, id, compl)) throw new Error("Você não tem acesso a este projeto.");
+  const info = {};
+  getProjetos_().forEach(p => {
+    info[extrairIDLimpo(p.mit013)] = { cliente: txt(p.cliente), codigo: codigoProjeto_(p), principal: '', tipo: nomeTipo(p.tipo), descricao: txt(p.descricao) };
+  });
+  Object.keys(compl).forEach(k => {
+    const c = compl[k], pr = info[c.principal];
+    info[k] = { cliente: c.cliente, codigo: c.codigo, principal: pr ? pr.codigo : '?', tipo: 'Complementar', descricao: '' };
+  });
+  const alvo = {};
+  if (id) {
+    alvo[id] = 1;
+    if (comComplementares) Object.keys(compl).forEach(k => { if (compl[k].principal === id) alvo[k] = 1; });
+  }
+  const recs = {};
+  recursosRapido_().forEach(r => { recs[r.id] = r; });
+  const ve = {}, linhas = [];
+  agendasRapido_().forEach(a => {
+    if (a[2] < ini || a[2] > fim) return;
+    if (id) { if (!alvo[a[0]]) return; }
+    else { if (!(a[0] in ve)) ve[a[0]] = podeVerProjeto_(vis, a[0], compl); if (!ve[a[0]]) return; }
+    const p = info[a[0]] || { cliente: 'Projeto fora da base', codigo: '-', principal: '', tipo: '-' }, r = recs[a[1]] || { nome: 'Recurso excluído', funcao: '' };
+    linhas.push([a[2], p.cliente && p.cliente !== '-' ? p.cliente : 'Projeto', p.codigo, p.principal, p.tipo, r.nome, r.funcao || '', a[4], a[3], a[5] || '', a[6] || '', a[7] || '']);
+  });
+  linhas.sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : String(x[1] + x[2]).localeCompare(y[1] + y[2], 'pt-BR') || x[5].localeCompare(y[5], 'pt-BR'));
+  registrarLog_('Agenda exportada', u.email + ' · ' + (id ? (info[id] ? info[id].cliente + ' ' + info[id].codigo : id) : 'agenda geral') + ' · ' + ini + ' a ' + fim + ' · ' + linhas.length + ' lançamento(s)');
+  return { ini: ini, fim: fim, projeto: id ? Object.assign({ id: id }, info[id] || {}) : null, linhas: linhas, feriados: feriadosEntre_(ini, fim), regras: { jornada: AGENDA_JORNADA_MIN, maximo: AGENDA_MAX_MIN } };
+}
+/**
  * Grava as alterações da agenda de um projeto (quem vê o projeto pode). Só a quantidade de horas por dia.
  * alteracoes: [{ recurso, data, minutos, tipo, obs }] — minutos 0 apaga o lançamento do dia.
- * Devolve { msg, avisos }: dias acima de 8h ou 10h somando todos os projetos, e lançamentos em fim de semana/feriado (sem bloquear).
+ * Devolve { msg, avisos }: dias acima de 8h ou 15h somando todos os projetos, e lançamentos em fim de semana/feriado (sem bloquear).
  */
-function agendaSalvar(mitId, alteracoes) {
-  const id = txt(mitId), u = exigirProjeto_({ id: id });
-  const p = getProjetos_().find(x => extrairIDLimpo(x.mit013) === id);
+/** Confere o acesso e devolve o nome do projeto da agenda (da base, ou complementar com o principal ainda na base). */
+function projetoDaAgenda_(u, id, compl) {
+  if (!id) throw new Error("Projeto não informado. Atualize a página e tente de novo.");
+  if (!podeVerProjeto_(projetosVisiveis_(u), id, compl)) throw new Error("Você não tem acesso a este projeto.");
+  const c = compl[id], principal = getProjetos_().find(x => extrairIDLimpo(x.mit013) === (c ? c.principal : id));
+  const p = c && principal ? { cliente: nomeComplementar_(c) + ', complementar de ' + codigoProjeto_(principal) } : principal;
   if (!p) throw new Error("Projeto não encontrado na base. Atualize a página.");
+  return p.cliente && p.cliente !== '-' ? p.cliente : 'Projeto';
+}
+
+/** Avisos (sem bloqueio) dos dias gravados: soma do recurso em TODOS os projetos e dias não úteis. alvo = { 'recursoId|data': 1 }. */
+function avisosAgenda_(alvo, recursos) {
+  const soma = {};
+  lerAgendas_().forEach(a => { const k = a[1] + '|' + a[2]; if (alvo[k]) soma[k] = (soma[k] || 0) + a[3]; });
+  const datas = Object.keys(alvo).map(k => k.split('|')[1]).sort();
+  const fer = datas.length ? feriadosEntre_(datas[0], datas[datas.length - 1]) : {};
+  const avisos = [];
+  Object.keys(alvo).sort((a, b) => a.split('|')[1] < b.split('|')[1] ? -1 : 1).forEach(k => {
+    const rec = recursos[k.split('|')[0]].nome, data = k.split('|')[1], t = soma[k] || 0, dia = new Date(data + 'T12:00:00').getDay();
+    if (t > AGENDA_MAX_MIN) avisos.push(rec + " em " + dataBR_(data) + ": " + fmtMinutos_(t) + " somando todos os projetos (acima do limite de 15h por dia).");
+    else if (t > AGENDA_JORNADA_MIN) avisos.push(rec + " em " + dataBR_(data) + ": " + fmtMinutos_(t) + " somando todos os projetos (acima da jornada de 8h).");
+    if (fer[data]) avisos.push(rec + " em " + dataBR_(data) + ": " + (fer[data].tipo === 'nacional' ? "feriado nacional" : "ponto facultativo") + " (" + fer[data].nome + ").");
+    else if (dia === 0 || dia === 6) avisos.push(rec + " em " + dataBR_(data) + ": " + (dia === 0 ? "domingo" : "sábado") + ".");
+  });
+  return avisos;
+}
+
+function agendaSalvar(mitId, alteracoes, consulta) {
+  const id = txt(mitId), u = exigirUsuario_(), compl = complementaresPorId_();
+  const p = { cliente: projetoDaAgenda_(u, id, compl) };
   alteracoes = Array.isArray(alteracoes) ? alteracoes : [];
   if (!alteracoes.length) throw new Error("Nenhuma alteração para salvar.");
   if (alteracoes.length > AGENDA_MAX_ALTERACOES) throw new Error("Alterações demais de uma vez (máximo de " + AGENDA_MAX_ALTERACOES + "). Salve em partes.");
@@ -2544,7 +2956,7 @@ function agendaSalvar(mitId, alteracoes) {
     if (!rec) throw new Error("Recurso não encontrado. Atualize a página.");
     if (!data) throw new Error("Data inválida: " + txt(c.data));
     if (!(min >= 0) || min % AGENDA_PASSO_MIN !== 0) throw new Error("As horas precisam ser múltiplas de " + AGENDA_PASSO_MIN + " minutos.");
-    if (min > AGENDA_MAX_MIN) throw new Error("Cada lançamento vai até " + fmtMinutos_(AGENDA_MAX_MIN) + " por dia (8h de jornada + 2h extras).");
+    if (min > AGENDA_MAX_MIN) throw new Error("Cada lançamento vai até " + fmtMinutos_(AGENDA_MAX_MIN) + " por dia (mínimo de " + AGENDA_PASSO_MIN + " minutos).");
     if (TIPOS_AGENDA.indexOf(tipo) < 0) throw new Error("Tipo de agenda inválido.");
     if (min > 0 && !rec.ativo) throw new Error(rec.nome + " está desativado: não recebe agendas novas.");
     novas[rec.id + '|' + data] = { rec: rec.id, data: data, min: min, tipo: tipo, obs: txt(c.obs).slice(0, 300) };
@@ -2553,40 +2965,989 @@ function agendaSalvar(mitId, alteracoes) {
   const agora = new Date();
   let mudou = 0;
   comTrava_(() => {
+    // só projeto, recurso e data para achar as linhas; grava só o que mudou (o resto da aba não é tocado)
     const sh = abaCockpit_(ABA_AGENDAS, CAB_AGENDAS), n = sh.getLastRow();
-    const linhas = n > 1 ? sh.getRange(2, 1, n - 1, CAB_AGENDAS.length).getValues() : [];
+    const chaves = n > 1 ? sh.getRange(2, 1, n - 1, 3).getValues() : [];
     const pos = {};
-    linhas.forEach((l, i) => { if (txt(l[0]) === id) pos[txt(l[1]) + '|' + dataIso_(l[2])] = i; });
-    const apagar = {};
+    chaves.forEach((l, i) => { if (txt(l[0]) === id) pos[txt(l[1]) + '|' + dataIso_(l[2])] = i + 2; });
+    const trocar = [], incluir = [], apagar = [];
     Object.keys(novas).forEach(k => {
-      const c = novas[k], i = pos[k];
-      if (c.min === 0) { if (i !== undefined) { apagar[i] = 1; mudou++; } return; }
+      const c = novas[k], r = pos[k];
+      if (c.min === 0) { if (r) { apagar.push(r); mudou++; } return; }
+      // texto puro: data com apóstrofo (não vira data do Sheets) e observação nunca vira fórmula
       const linha = [id, c.rec, "'" + c.data, c.min, c.tipo, seguro_(c.obs), u.email, agora];
-      if (i !== undefined) linhas[i] = linha; else linhas.push(linha);
+      if (r) trocar.push([r, linha]); else incluir.push(linha);
       mudou++;
     });
-    // texto puro na regravação: data com apóstrofo (não vira data do Sheets) e observação nunca vira fórmula
-    const finais = linhas.filter((l, i) => !apagar[i]).map(l => [l[0], l[1], "'" + dataIso_(l[2]), l[3], l[4], seguro_(txt(l[5])), l[6], l[7]]);
-    if (finais.length) sh.getRange(2, 1, finais.length, CAB_AGENDAS.length).setValues(finais);
-    if (n - 1 > finais.length) sh.getRange(finais.length + 2, 1, n - 1 - finais.length, CAB_AGENDAS.length).clearContent();
+    gravarLinhas_(sh, trocar, CAB_AGENDAS.length);
+    if (incluir.length) sh.getRange(Math.max(n, 1) + 1, 1, incluir.length, CAB_AGENDAS.length).setValues(incluir);
+    apagarLinhas_(sh, apagar); // por último: as de cima não mudam de número antes de gravar
   });
   cacheRemove_(CACHE_AGENDAS);
   const nome = p.cliente && p.cliente !== '-' ? p.cliente : 'Projeto';
   registrarLog_('Agenda salva', u.email + ' · ' + nome + ' · ' + mudou + ' dia(s) · ' + id);
 
-  // Avisos (sem bloqueio): soma do dia do recurso em TODOS os projetos e dias não úteis
-  const soma = {}, alvo = {};
+  const alvo = {};
   Object.keys(novas).forEach(k => { if (novas[k].min > 0) alvo[k] = 1; });
-  lerAgendas_().forEach(a => { const k = a[1] + '|' + a[2]; if (alvo[k]) soma[k] = (soma[k] || 0) + a[3]; });
-  const datas = Object.keys(alvo).map(k => k.split('|')[1]).sort();
-  const fer = datas.length ? feriadosEntre_(datas[0], datas[datas.length - 1]) : {};
-  const avisos = [];
-  Object.keys(alvo).sort((a, b) => a.split('|')[1] < b.split('|')[1] ? -1 : 1).forEach(k => {
-    const rec = recursos[k.split('|')[0]].nome, data = k.split('|')[1], t = soma[k] || 0, dia = new Date(data + 'T12:00:00').getDay();
-    if (t > AGENDA_MAX_MIN) avisos.push(rec + " em " + dataBR_(data) + ": " + fmtMinutos_(t) + " somando todos os projetos (acima do limite de 10h por dia).");
-    else if (t > AGENDA_JORNADA_MIN) avisos.push(rec + " em " + dataBR_(data) + ": " + fmtMinutos_(t) + " somando todos os projetos (acima da jornada de 8h).");
-    if (fer[data]) avisos.push(rec + " em " + dataBR_(data) + ": " + (fer[data].tipo === 'nacional' ? "feriado nacional" : "ponto facultativo") + " (" + fer[data].nome + ").");
-    else if (dia === 0 || dia === 6) avisos.push(rec + " em " + dataBR_(data) + ": " + (dia === 0 ? "domingo" : "sábado") + ".");
+  return comDadosAgenda_({ msg: "Agenda de " + nome + " salva (" + mudou + " dia(s) alterado(s)).", avisos: avisosAgenda_(alvo, recursos) }, consulta);
+}
+
+/** consulta = { ini, fim, mit } do que a tela mostra: a resposta já leva a agenda atualizada (sem uma segunda chamada). */
+function comDadosAgenda_(r, consulta) {
+  if (consulta && consulta.ini && consulta.fim) try { r.dados = agendaDados(consulta.ini, consulta.fim, consulta.mit || ''); } catch (e) {}
+  return r;
+}
+
+/**
+ * Lançamento em vários dias: horas de um recurso já lançadas por dia ({ data: { min, aqui } }), para o calendário
+ * marcar os dias com conflito antes de confirmar. min = soma em todos os projetos; aqui = minutos neste projeto.
+ */
+function agendaOcupacao(recursoId, ini, fim, mitId) {
+  const u = exigirUsuario_(), id = txt(mitId), rec = txt(recursoId);
+  ini = dataIso_(ini); fim = dataIso_(fim);
+  if (!ini || !fim || fim < ini) throw new Error("Período inválido.");
+  if ((new Date(fim) - new Date(ini)) / 864e5 > AGENDA_MAX_DIAS_CONSULTA) throw new Error("Período grande demais (máximo de " + AGENDA_MAX_DIAS_CONSULTA + " dias).");
+  if (id && !podeVerProjeto_(projetosVisiveis_(u), id, complementaresPorId_())) throw new Error("Você não tem acesso a este projeto.");
+  const dias = {};
+  if (rec) agendasRapido_().forEach(a => {
+    if (a[1] !== rec || a[2] < ini || a[2] > fim) return;
+    const o = dias[a[2]] || (dias[a[2]] = { min: 0, aqui: 0 });
+    o.min += a[3];
+    if (a[0] === id) o.aqui += a[3];
   });
-  return { msg: "Agenda de " + nome + " salva (" + mudou + " dia(s) alterado(s)).", avisos: avisos };
+  return { ini: ini, fim: fim, dias: dias, feriados: feriadosEntre_(ini, fim) };
+}
+
+/**
+ * Lança as mesmas horas de um recurso em vários dias escolhidos no calendário: um lançamento por dia.
+ * Nunca mexe num lançamento que já existe. Dias em que o recurso já tem horas NESTE projeto são sempre pulados
+ * (edite o dia na grade); dias com horas só em OUTROS projetos são pulados ou lançados conforme d.conflito.
+ * d: { recurso, datas: ['yyyy-MM-dd'], minutos, tipo, obs, conflito: 'pular' | 'lancar' }.
+ * Devolve { msg, criados: [datas], pulados: [{ data, min, motivo: 'projeto' | 'outros' }], avisos }.
+ */
+function agendaLancarLote(mitId, d, consulta) {
+  const id = txt(mitId), u = exigirUsuario_(), compl = complementaresPorId_();
+  const nome = projetoDaAgenda_(u, id, compl);
+  d = d || {};
+  const recursos = {};
+  lerRecursos_().forEach(r => { recursos[r.id] = r; });
+  const rec = recursos[txt(d.recurso)], min = Number(d.minutos), tipo = txt(d.tipo || 'NORMAL').toUpperCase(), obs = txt(d.obs).slice(0, 300);
+  if (!rec) throw new Error("Recurso não encontrado. Atualize a página.");
+  if (!rec.ativo) throw new Error(rec.nome + " está desativado: não recebe agendas novas.");
+  if (!(min >= AGENDA_PASSO_MIN && min <= AGENDA_MAX_MIN) || min % AGENDA_PASSO_MIN !== 0)
+    throw new Error("As horas por dia vão de " + AGENDA_PASSO_MIN + " minutos a " + fmtMinutos_(AGENDA_MAX_MIN) + ", em passos de " + AGENDA_PASSO_MIN + " minutos.");
+  if (TIPOS_AGENDA.indexOf(tipo) < 0) throw new Error("Tipo de agenda inválido.");
+  const brutas = Array.isArray(d.datas) ? d.datas : [], quer = {};
+  brutas.forEach(x => { const iso = dataIso_(x); if (!iso) throw new Error("Data inválida: " + txt(x)); quer[iso] = 1; });
+  const datas = Object.keys(quer).sort();
+  if (!datas.length) throw new Error("Selecione pelo menos um dia no calendário.");
+  if (datas.length > AGENDA_MAX_ALTERACOES) throw new Error("Dias demais de uma vez (máximo de " + AGENDA_MAX_ALTERACOES + ").");
+  const lancarConflitos = txt(d.conflito) === 'lancar', agora = new Date(), criados = [], pulados = [];
+  comTrava_(() => {
+    // conferido de novo aqui dentro da trava: vale o que está na planilha agora, não o que a tela viu
+    const sh = abaCockpit_(ABA_AGENDAS, CAB_AGENDAS), n = sh.getLastRow();
+    const linhas = n > 1 ? sh.getRange(2, 1, n - 1, CAB_AGENDAS.length).getValues() : [];
+    const ocup = {};
+    linhas.forEach(l => {
+      if (txt(l[1]) !== rec.id) return;
+      const dt = dataIso_(l[2]), m = Math.round(Number(l[3]) || 0);
+      if (!quer[dt] || m <= 0) return;
+      const o = ocup[dt] || (ocup[dt] = { min: 0, aqui: false });
+      o.min += m;
+      if (txt(l[0]) === id) o.aqui = true;
+    });
+    const novas = [];
+    datas.forEach(dt => {
+      const o = ocup[dt];
+      if (o && o.aqui) { pulados.push({ data: dt, min: o.min, motivo: 'projeto' }); return; }
+      if (o && !lancarConflitos) { pulados.push({ data: dt, min: o.min, motivo: 'outros' }); return; }
+      novas.push([id, rec.id, "'" + dt, min, tipo, seguro_(obs), u.email, agora]);
+      criados.push(dt);
+    });
+    // só acrescenta linhas no fim da aba: nenhuma linha existente é regravada
+    if (novas.length) sh.getRange(Math.max(n, 1) + 1, 1, novas.length, CAB_AGENDAS.length).setValues(novas);
+  });
+  cacheRemove_(CACHE_AGENDAS);
+  registrarLog_('Agenda em lote', u.email + ' · ' + nome + ' · ' + rec.nome + ' · ' + criados.length + ' dia(s) lançado(s), ' + pulados.length + ' pulado(s) · ' + fmtMinutos_(min) + '/dia · ' + id);
+  const alvo = {};
+  criados.forEach(dt => { alvo[rec.id + '|' + dt] = 1; });
+  const msg = criados.length
+    ? criados.length + " dia(s) lançado(s) para " + rec.nome + " em " + nome + " (" + fmtMinutos_(min) + " por dia, " + fmtMinutos_(min * criados.length) + " no total)" +
+      (pulados.length ? "; " + pulados.length + " dia(s) com horas já lançadas foram pulados" : "") + "."
+    : "Nenhum dia lançado: todos os dias escolhidos já tinham horas de " + rec.nome + ".";
+  return comDadosAgenda_({ msg: msg, criados: criados, pulados: pulados, avisos: avisosAgenda_(alvo, recursos) }, consulta);
+}
+
+// =========================================================================
+// TELA DE VALORES (acesso restrito: coluna VALORES da aba Acessos, ligada pelo admin)
+//  Todas as funções conferem a permissão no servidor (exigirValores_): esconder a tela não basta.
+//  Valor = horas da agenda × valor hora atual do recurso (todas as horas: Normal, Glosada e Investimento, separadas).
+//  Só entram os projetos que a pessoa vê; os complementares somam no principal (o site também mostra separado).
+// =========================================================================
+function valoresDados(ini, fim) {
+  const u = exigirValores_();
+  ini = dataIso_(ini); fim = dataIso_(fim);
+  if (!ini || !fim || fim < ini) throw new Error("Período inválido.");
+  if ((new Date(fim) - new Date(ini)) / 864e5 > VALORES_MAX_DIAS) throw new Error("Período grande demais (máximo de 2 anos).");
+  const vis = projetosVisiveis_(u), compl = complementaresPorId_(), projetos = [], principais = {};
+  getProjetos_().forEach(p => {
+    const id = extrairIDLimpo(p.mit013);
+    if (!id || !podeVerProjeto_(vis, id, compl)) return;
+    principais[id] = 1;
+    projetos.push({ id: id, codigo: codigoProjeto_(p), cliente: txt(p.cliente), descricao: txt(p.descricao), tipo: p.tipo });
+  });
+  const complementares = Object.keys(compl).map(k => compl[k]).filter(c => principais[c.principal])
+    .map(c => ({ id: c.id, codigo: c.codigo, cliente: c.cliente, principal: c.principal }));
+  const conhecidos = {};
+  projetos.forEach(p => { conhecidos[p.id] = 1; });
+  complementares.forEach(c => { conhecidos[c.id] = 1; });
+  // Admin (vê tudo): horas de projetos que saíram da base também aparecem, como "fora da base"
+  const todas = agendasRapido_();
+  const lanc = todas.filter(a => a[2] >= ini && a[2] <= fim && (conhecidos[a[0]] || (!vis && podeVerProjeto_(vis, a[0], compl))))
+    .map(a => [a[0], a[1], a[2], a[3], a[4]]);
+  // Quem não é admin só vê o valor hora de quem já trabalhou (em qualquer data) nos projetos que ele acompanha
+  const meus = vis ? recursosDosProjetos_(todas, conhecidos) : null;
+  return {
+    ini: ini, fim: fim, projetos: projetos, complementares: complementares, lancamentos: lanc, todos: !vis,
+    recursos: lerRecursos_().filter(r => !meus || meus[r.id]).map(r => Object.assign(recursoPublico_(r), { valorHora: r.valorHora }))
+  };
+}
+
+/** IDs dos recursos com horas em algum dos projetos (mapa id -> 1). */
+function recursosDosProjetos_(agendas, projetos) {
+  const r = {};
+  agendas.forEach(a => { if (projetos[a[0]]) r[a[1]] = 1; });
+  return r;
+}
+
+/** Grava (ou limpa, com valor vazio) o valor hora de um recurso. Quem não é admin só mexe nos analistas dos projetos dele. */
+function valoresSalvarValorHora(id, valor) {
+  const u = exigirValores_(), v = validarValorHora_(valor), vis = projetosVisiveis_(u);
+  if (vis) {
+    const compl = complementaresPorId_(), meus = {};
+    Object.keys(vis).forEach(k => { meus[k] = 1; });
+    Object.keys(compl).forEach(k => { if (vis[compl[k].principal]) meus[k] = 1; });
+    if (!recursosDosProjetos_(agendasRapido_(), meus)[txt(id)]) throw new Error("Esse analista não trabalhou em nenhum projeto que você acompanha.");
+  }
+  let nome = '';
+  comTrava_(() => {
+    const r = lerRecursos_().find(x => x.id === txt(id));
+    if (!r) throw new Error("Recurso não encontrado.");
+    abaCockpit_(ABA_RECURSOS, CAB_RECURSOS).getRange(r._row, 8).setValue(v);
+    nome = r.nome;
+  });
+  cacheRemove_(CACHE_RECURSOS);
+  registrarLog_('Valor hora alterado', u.email + ' · ' + nome + ' · ' + (v === '' ? 'sem valor' : fmtMoedaBR(v)));
+  return { id: txt(id), valorHora: v === '' ? null : v, msg: "Valor hora de " + nome + (v === '' ? " removido." : ": " + fmtMoedaBR(v) + ".") };
+}
+
+// =========================================================================
+// DOCUMENTAÇÃO DAS MITs POR PROJETO (aba "Documentação" nos detalhes do projeto)
+//  - Catálogo de Documentos: um ID único por documento (há códigos repetidos: MIT041, MIT010, MIT045...).
+//    O código abaixo semeia o catálogo; na planilha dá para ajustar nomes e links (o ID nunca muda).
+//  - Documentos do Projeto: um registro por linha. Obrigatórios e "quando aplicável" entram sozinhos (ORIGEM = AUTO)
+//    e não podem ser excluídos; opcionais, personalizados e registros extras (ex.: várias atas) podem.
+//  - Produto: "Todos" entra em qualquer projeto; FLUIG / TOTVS CRM só se o projeto tiver o produto
+//    (aba Produtos do Projeto). Se o produto sair, os documentos dele só ficam ocultos (nada é apagado).
+//  - MIT045: Simplificado OU Completo (grupo); escolher um marca o outro como "não aplicável".
+//  - Complementares não têm documentação: fica só no projeto principal.
+// =========================================================================
+var ABA_CATALOGO_DOCS = 'Catálogo de Documentos', ABA_DOCS_PROJETO = 'Documentos do Projeto', ABA_PRODUTOS = 'Produtos do Projeto';
+var CAB_CATALOGO_DOCS = ['ID', 'CÓDIGO', 'NOME', 'FASE', 'PRODUTO', 'ENVIO/APROVAÇÃO', 'OBRIGATORIEDADE', 'LINK DO MODELO', 'GRUPO (UM DOS DOIS)', 'ORDEM'];
+var CAB_DOCS_PROJETO = ['ID', 'ID MIT013', 'ID DOCUMENTO', 'TÍTULO', 'STATUS', 'APLICÁVEL', 'LINK DO DOCUMENTO', 'OBSERVAÇÃO', 'STATUS ALTERADO EM', 'STATUS ALTERADO POR',
+  'DATA DO REGISTRO', 'ORIGEM', 'CÓDIGO (PERSONALIZADO)', 'NOME (PERSONALIZADO)', 'FASE (PERSONALIZADO)', 'MODELO (PERSONALIZADO)', 'ALTERADO EM', 'ALTERADO POR',
+  'ID DO DOCUMENTO PAI', 'MÓDULO'];
+// Árvore por módulo: qualquer documento do projeto pode ter módulos (ex.: MIT041 de Financeiro, Compras e Estoque).
+// Cada módulo é uma linha (ORIGEM = MODULO) com status, link, observação e data próprios; o status do documento vem dos módulos.
+var DOCS_MAX_MODULOS = 40;
+var MODULOS_SUGERIDOS = ['Financeiro', 'Compras', 'Estoque', 'Faturamento', 'Vendas', 'Fiscal', 'Contabilidade', 'Ativo Fixo', 'Gestão de Pessoas',
+  'Folha de Pagamento', 'Ponto Eletrônico', 'PCP', 'Custos', 'Manutenção', 'Qualidade', 'Contratos', 'Tesouraria', 'Logística', 'Serviços', 'CRM'];
+var CAB_PRODUTOS = ['ID MIT013', 'PRODUTOS', 'ALTERADO POR', 'ALTERADO EM'];
+var FASES_DOC = ['Preparação', 'Refinamento', 'Realização', 'Operação'];
+var STATUS_DOC = ['NAO_INICIADA', 'EM_ANDAMENTO', 'ENVIADA_EMAIL', 'ENVIADA_ASSINATURA', 'FINALIZADA'];
+var OBRIG_DOC = ['OBRIGATORIO', 'QUANDO_APLICAVEL', 'OPCIONAL', 'INATIVO']; // INATIVO = saiu do processo: não entra nem aparece para adicionar
+// Ajustes de 12/2026 no catálogo já semeado na planilha (rodam uma vez; a versão fica nas propriedades do script):
+//  Ata de Reunião vira opcional (é gerada em toda reunião: um registro por ata); MIT013 sai (o projeto já é a própria MIT013,
+//  o que se acompanha é a atualização dela); MIT008 sai (não é usada; o status report é a MIT007).
+var AJUSTE_CATALOGO_VERSAO = '2', PROP_AJUSTE_CATALOGO = 'DOCS_CATALOGO_AJUSTE';
+var AJUSTES_CATALOGO = [['PRE-MIT005', 'OPCIONAL'], ['PRE-MIT013', 'INATIVO'], ['REF-MIT008', 'INATIVO']];
+// Obrigatoriedade diferente por tipo de projeto. Serviço recorrente: o termo de validação (MIT010) sai a cada agenda de analista, quando aplicável.
+var OBRIG_POR_TIPO = { ACT: { 'REA-MIT010-VAL': 'QUANDO_APLICAVEL' } };
+var DOC_MIT010_ACT = 'REA-MIT010-VAL', DOC_MIT007 = 'REF-MIT007';
+var DOCS_ATZ_DIAS = 7, DOCS_COBRANCA_DIAS = 60, DOCS_MAX_DEST = 40, DOCS_MAX_MSG = 1000;
+var PRODUTOS_PROJETO = ['Protheus', 'RM', 'Datasul', 'Winthor', 'FLUIG', 'TOTVS CRM', 'TOTVS Identity', 'TOTVS Analytics', 'Gesplan', 'Outros'];
+var DOCS_MAX_TEXTO = 500;
+
+/** Catálogo inicial (pedido de 12/2026). [id, código, nome, fase, produto, envio, obrigatoriedade, link do modelo, grupo] */
+function catalogoPadrao_() {
+  const g = (id, url) => url ? 'https://docs.google.com/' + url + '/copy' : '';
+  const P = 'Preparação', R = 'Refinamento', E = 'Realização', O = 'Operação', T = 'Todos', EE = 'Envio por e-mail', AE = 'Aprovação por e-mail', AS = 'Assinatura', NA = 'N/A';
+  const lista = [
+    ['PRE-MIT024', 'MIT024', 'Guia de boas vindas', P, T, EE, 'OBRIGATORIO', g(0, 'presentation/d/1AOZBj2Gw1swncW6IWJMc-Dij8FaLfzC7WwSunW9dRQc')],
+    ['PRE-MIT005', 'MIT005', 'Ata de Reunião', P, T, AE, 'OPCIONAL', g(0, 'document/d/1OBLItP969bwSDD6BiFvXkQZfSqHGbQm3jCDwdpKLHjQ')],
+    ['PRE-MIT013', 'MIT013', 'Monitoramento e Controle do Projeto', P, T, NA, 'INATIVO', g(0, 'spreadsheets/d/1X-b-NeCWBMJs5NCI3xnpqb0qp0J988QZSCP-iTocHWc')],
+    ['PRE-MIT031', 'MIT031', 'Solicitação de Mudança', P, T, AS, 'QUANDO_APLICAVEL', g(0, 'document/d/1YsIei5gGQ_yEtLH1d4yuIi5HWz2bxyEFiGtCFIA0Xc4')],
+    ['REF-MIT008', 'MIT008', 'Status Report', R, T, EE, 'INATIVO', g(0, 'presentation/d/1y-Hk9C25V1g-_r9eEfFmmh2jYNkNHdHgFg_zbXnYyoA')],
+    ['REF-MIT007', 'MIT007', 'Status Report - One Page Report', R, T, EE, 'OBRIGATORIO', g(0, 'presentation/d/1uIyoihwESvPp7iRvc6l9TexytrI5v7G-hx__jqtGbj4')],
+    ['REF-MIT041-DIAG', 'MIT041', 'Diagrama dos Processos', R, T, AS, 'OBRIGATORIO', g(0, 'document/d/1WJURsOWgPNbmWBgj1KsTKMEZQSp16k6UOjKsXlYAu18')],
+    ['REF-MIT044', 'MIT044', 'Especificação da Customização', R, T, AS, 'QUANDO_APLICAVEL', g(0, 'document/d/1kBLTabtNTVE-NPFnyENTMxVn__EXuWkoh-1Qc_phmIQ')],
+    ['REF-MIT041-NEG', 'MIT041', 'Escopo de Negócios', R, 'TOTVS CRM', AS, 'QUANDO_APLICAVEL', g(0, 'document/d/1vG4YEAZyPZ2IZq2Wsu7LFygws6qArKfGcbYKopkULfQ')],
+    ['REF-MIT041-TEC', 'MIT041', 'Escopo Técnico', R, 'TOTVS CRM', AS, 'QUANDO_APLICAVEL', g(0, 'document/d/1ddat5lsST2Edtlwol-fuRjN2e8Zp3DvjDhX4OFrr7cA')],
+    ['REF-MIT095', 'MIT095', 'Engenharia Identity', R, 'FLUIG', AS, 'OBRIGATORIO', g(0, 'document/d/1XA1Cbh__qXQS7oMI9RcXjImOR_8M_15bztBc-QzX9_M')],
+    ['REF-MIT096', 'MIT096', 'Engenharia Analytics', R, 'FLUIG', AS, 'OBRIGATORIO', g(0, 'document/d/12PF9rBm3hIcZyAYCFXrpHK-n0gmXmpSjmjgmTxNKIds')],
+    ['REF-MIT097', 'MIT097', 'Engenharia Portais', R, 'FLUIG', AS, 'OBRIGATORIO', g(0, 'document/d/14PjVS11R-hkToEuSnh5QLxok4TLK2T4Qin71m2BvdcY')],
+    ['REF-MIT098', 'MIT098', 'Engenharia de Processos / BPM', R, 'FLUIG', AS, 'OBRIGATORIO', g(0, 'document/d/110TjfVjGjnAfo9VlHCgB3tiv6Ev7AefV7pB9EzDtOkw')],
+    ['REF-MIT099', 'MIT099', 'Engenharia de Integração', R, 'FLUIG', AS, 'OBRIGATORIO', g(0, 'document/d/1lIzgOIt0jampvXZphvUAyx7UTHDCj4b57JPqtt-ZTUQ')],
+    ['REF-MIT100', 'MIT100', 'Engenharia ESB', R, 'FLUIG', AS, 'OBRIGATORIO', g(0, 'document/d/1fFYlYxn0DTVN6y7QC1lOAUm40k7k7vfKKbzCHoEqdnQ')],
+    ['REA-MIT010-VAL', 'MIT010', 'Termo de Validação (Marco/Entrega, Homologação, Go-live e Suspensão)', E, T, AS, 'OBRIGATORIO', g(0, 'document/d/1HAMy3d3azSP1EJx1XhYsNd-_rSrZ2k3VAjv9Fm6Lnxo')],
+    ['REA-MIT037', 'MIT037', 'Roteiro de Capacitação', E, T, AS, 'OBRIGATORIO', g(0, 'spreadsheets/d/1nTAKiCXIYBTfbyBxzmu9R5JAz3aEh3feMlfiQVzo1Xg')],
+    ['REA-MIT045-SIMP', 'MIT045', 'Roteiro de Testes - Simplificado', E, T, NA, 'OBRIGATORIO', g(0, 'spreadsheets/d/1UCPn_wceVSjh7XOfvcW49jJnEzurJgSYXC_x-tjfAkk'), 'MIT045 Roteiro de Testes'],
+    ['REA-MIT045-COMP', 'MIT045', 'Roteiro de Testes - Completo', E, T, NA, 'OBRIGATORIO', g(0, 'spreadsheets/d/17PaWk6QYnX135L8pSqGw_KahFiyltjXZunMMK22mlU8'), 'MIT045 Roteiro de Testes'],
+    ['REA-MIT054', 'MIT054', 'Plano de Virada e Rollback', E, T, AE, 'OBRIGATORIO', g(0, 'spreadsheets/d/1xyakTWIlSvAtqMDMDuOhE_U1DNoh4FlS-qHR9c_21VQ')],
+    ['REA-MIT010-PIL', 'MIT010', 'Termo de Execução do Piloto - TOTVS CRM', E, 'TOTVS CRM', AS, 'OBRIGATORIO', g(0, 'document/d/1c2_24PePx2vxfO3Qjj-IcrVj6b2Hymuxd23jdrm-LH0')],
+    ['OPE-MIT062', 'MIT062', 'Certificado de Conclusão dos Serviços', O, T, AS, 'OBRIGATORIO', g(0, 'document/d/1EDDMgOx5BAfTplsAMXPoJ3OReNNku--pDWTP89ODZoA')]
+  ];
+  // Opcionais (botão "Adicionar documento"): link do modelo e forma de envio ficam para preencher depois na planilha
+  const opc = [
+    [P, 'MA001', 'Apresentação - Metodologia de Projetos TOTVS'], [P, 'MA016', 'Termo de Liberação de Faturamento'], [P, 'MA080', 'KickOff Interno'],
+    [P, 'MA082', 'Checklist de Sizing (TOTVS Otimização Logística)'], [P, 'MIT006', 'Lista de Retrospectiva e Pendências'], [P, 'MIT021', 'Termo de Abertura'],
+    [P, 'MIT030', 'Plano de Projeto'], [P, 'MIT030', 'Plano de Projeto - Unificado (Linha Winthor)'], [P, 'MIT032', 'Modelo de Cronograma do Projeto'], [P, 'MIT065', 'Transição Comercial'],
+    [E, 'MIT025', 'Checklist de Entrega de Ambiente - TOTVS FLUIG'], [E, 'MIT025', 'Checklist de Entrega de Ambiente - TOTVS IDENTITY'],
+    [E, 'MIT025', 'Validação e Homologação de Infraestrutura (TOTVS CRM)'], [E, 'MIT043', 'Plano de Configuração - Protheus'], [E, 'MIT043', 'Plano de Configuração - RM'],
+    [E, 'MIT043', 'Plano de Configuração - Datasul'], [E, 'MIT043', 'Plano de Configuração - TOTVS CRM'], [E, 'MIT043', 'Checklist de Implantação Básica (FLUIG)'],
+    [E, 'MIT043', 'Gesplan - [OF] Cadastros Financing'], [E, 'MIT043', 'Gesplan - [OF] Cadastros Financing Protheus'], [E, 'MIT043', 'Gesplan - [OF] Parametrização Contábil Caixa Financing'],
+    [E, 'MIT043', 'Gesplan - [AL] Cadastros Lease'], [E, 'MIT043', 'Gesplan - [AL] Parametrização Lease'], [E, 'MIT043', 'Gesplan - [GCT] Parametrizações Outros ERPs'],
+    [E, 'MIT043', 'Gesplan - [GCT] Parametrizações Protheus'], [E, 'MIT043', 'Gesplan - [GCT] Parametrizações Protheus (esteira)'],
+    [E, 'MIT043', 'Gesplan - [GCT] Tabela Integração - Legados e ERPs próprios'], [E, 'MIT053', 'Roteiro de Conversão de Dados'], [E, 'MIT055', 'Roteiro de Interface'],
+    [E, 'MA009', 'Comunicação interna de Go Live'], [E, 'MA054', 'Plano de Virada e Rollback - Apresentação'], [E, 'MA072', 'Manual de Operação do Sistema'],
+    [E, 'MA084', 'Checklist de Configuração - TOTVS Analytics (GoodData)'], [E, 'MA085', 'Checklist de Variáveis - TOTVS Analytics (GoodData)'],
+    [O, 'MA079', 'Atestado de Capacidade Técnica'], [O, 'MA081', 'Transição para o Suporte'], [O, 'MA081', 'Checklist de Transição - Serviços x Suporte (TOTVS CRM)'],
+    [O, 'MIT060', 'Lições Aprendidas'], [O, 'MIT083', 'Termo de Liberação da Virada - Essencial I e WMS (Linha Winthor)']
+  ];
+  const conta = {}, pref = { 'Preparação': 'OPC-PRE', 'Realização': 'OPC-REA', 'Operação': 'OPC-OPE', 'Refinamento': 'OPC-REF' };
+  opc.forEach(o => {
+    const base = pref[o[0]] + '-' + o[1];
+    conta[base] = (conta[base] || 0) + 1;
+    lista.push([base + (conta[base] > 1 ? '-' + conta[base] : ''), o[1], o[2], o[0], T, '', 'OPCIONAL', '']);
+  });
+  return lista.map((l, i) => l.concat(l.length < 9 ? [''] : []).concat([i + 1]));
+}
+
+/** Catálogo lido da planilha; documentos novos do código entram no fim (nunca sobrescreve o que foi ajustado na planilha). */
+function lerCatalogoDocs_() {
+  const sh = abaCockpit_(ABA_CATALOGO_DOCS, CAB_CATALOGO_DOCS);
+  let n = sh.getLastRow(), linhas = n > 1 ? sh.getRange(2, 1, n - 1, CAB_CATALOGO_DOCS.length).getValues() : [];
+  const tem = {};
+  linhas.forEach(l => { tem[txt(l[0])] = 1; });
+  const faltam = catalogoPadrao_().filter(l => !tem[l[0]]), props = PropertiesService.getScriptProperties(),
+    ajustar = props.getProperty(PROP_AJUSTE_CATALOGO) !== AJUSTE_CATALOGO_VERSAO;
+  if (faltam.length || ajustar) comTrava_(() => {
+    const m = sh.getLastRow(), ja = {};
+    if (m > 1) sh.getRange(2, 1, m - 1, 1).getValues().forEach(l => { ja[txt(l[0])] = 1; });
+    const novos = faltam.filter(l => !ja[l[0]]);
+    if (novos.length) sh.getRange(Math.max(m, 1) + 1, 1, novos.length, CAB_CATALOGO_DOCS.length).setValues(novos);
+    if (ajustar) { // só a coluna OBRIGATORIEDADE dos itens da lista; o resto do que foi ajustado na planilha fica
+      const muda = {};
+      AJUSTES_CATALOGO.forEach(a => { muda[a[0]] = a[1]; });
+      const k = sh.getLastRow();
+      if (k > 1) sh.getRange(2, 1, k - 1, 1).getValues().forEach((l, i) => { if (muda[txt(l[0])]) sh.getRange(i + 2, 7).setValue(muda[txt(l[0])]); });
+      props.setProperty(PROP_AJUSTE_CATALOGO, AJUSTE_CATALOGO_VERSAO);
+      registrarLog_('Catálogo de documentos ajustado', 'versão ' + AJUSTE_CATALOGO_VERSAO + ' · ' + AJUSTES_CATALOGO.map(a => a[0] + '=' + a[1]).join(', '));
+    }
+    n = sh.getLastRow();
+    linhas = n > 1 ? sh.getRange(2, 1, n - 1, CAB_CATALOGO_DOCS.length).getValues() : [];
+  });
+  return linhas.map(l => {
+    const fase = FASES_DOC.find(f => normNome_(f) === normNome_(l[3])) || FASES_DOC[0], obrig = txt(l[6]).toUpperCase().replace(/[\s-]+/g, '_');
+    return { id: txt(l[0]), codigo: txt(l[1]), nome: txt(l[2]), fase: fase, produto: txt(l[4]) || 'Todos', envio: txt(l[5]),
+      obrig: OBRIG_DOC.indexOf(obrig) > -1 ? obrig : 'OPCIONAL', modelo: txt(l[7]), grupo: txt(l[8]), ordem: Number(l[9]) || 999 };
+  }).filter(c => c.id && c.nome).sort((a, b) => a.ordem - b.ordem);
+}
+var CACHE_CATALOGO_DOCS = 'catdocs_v2', CACHE_DOCS_PROJETO = 'docsprj_v1', CACHE_PRODUTOS = 'prods_v1';
+const catalogoDocsRapido_ = () => lerComCache_(CACHE_CATALOGO_DOCS, lerCatalogoDocs_);
+/** Obrigatoriedade do documento no projeto (o tipo pode mudar: serviço recorrente). */
+const obrigDe_ = (c, tipo) => (OBRIG_POR_TIPO[tipo] || {})[c.id] || c.obrig;
+const entraSozinho_ = o => o === 'OBRIGATORIO' || o === 'QUANDO_APLICAVEL';
+
+function lerProdutos_() { return MEMO_.trava ? lerProdutosPlanilha_() : lerComCache_(CACHE_PRODUTOS, lerProdutosPlanilha_); }
+function lerProdutosPlanilha_() {
+  const sh = abaCockpit_(ABA_PRODUTOS, CAB_PRODUTOS), n = sh.getLastRow(), m = {};
+  if (n > 1) sh.getRange(2, 1, n - 1, CAB_PRODUTOS.length).getValues().forEach((l, i) => {
+    const id = txt(l[0]);
+    if (id) m[id] = { _row: i + 2, produtos: txt(l[1]).split(/\s*[,;]\s*/).filter(Boolean) };
+  });
+  return m;
+}
+function produtosDe_(id) { const p = lerProdutos_()[id]; return p ? p.produtos.slice() : []; }
+/** Lista de produtos válida (sem repetição, só os da lista oficial, na ordem dela). */
+function normalizarProdutos_(lista) {
+  const quer = {};
+  (Array.isArray(lista) ? lista : txt(lista).split(/\s*[,;]\s*/)).forEach(p => { quer[normNome_(p)] = 1; });
+  return PRODUTOS_PROJETO.filter(p => quer[normNome_(p)]);
+}
+function gravarProdutos_(id, produtos, email) {
+  const sh = abaCockpit_(ABA_PRODUTOS, CAB_PRODUTOS), atual = lerProdutos_()[id], linha = [id, produtos.join(', '), email, new Date()];
+  if (atual) sh.getRange(atual._row, 1, 1, CAB_PRODUTOS.length).setValues([linha]); else sh.appendRow(linha);
+}
+/** O documento do catálogo vale para o projeto com esses produtos? */
+const produtoServe_ = (c, produtos) => !c.produto || normNome_(c.produto) === 'todos' || produtos.some(p => normNome_(p) === normNome_(c.produto));
+
+/** Registros de documentos do projeto (id vazio = todos). Cópias: quem usa pode mexer à vontade. */
+function lerDocsProjeto_(id) {
+  const todos = MEMO_.trava ? lerDocsPlanilha_() : lerComCache_(CACHE_DOCS_PROJETO, lerDocsPlanilha_);
+  return todos.filter(d => !id || d.mit === id).map(d => Object.assign({}, d));
+}
+function lerDocsPlanilha_() {
+  const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO), n = sh.getLastRow();
+  if (n < 2) return [];
+  const tz = Session.getScriptTimeZone(), fmt = v => v instanceof Date ? Utilities.formatDate(v, tz, 'dd/MM/yyyy HH:mm') : txt(v);
+  return sh.getRange(2, 1, n - 1, CAB_DOCS_PROJETO.length).getValues().map((l, i) => ({
+    _row: i + 2, id: txt(l[0]), mit: txt(l[1]), docId: txt(l[2]), titulo: txt(l[3]), status: STATUS_DOC.indexOf(txt(l[4]).toUpperCase()) > -1 ? txt(l[4]).toUpperCase() : 'NAO_INICIADA',
+    aplicavel: ['SIM', 'NAO'].indexOf(txt(l[5]).toUpperCase()) > -1 ? txt(l[5]).toUpperCase() : '', link: txt(l[6]), obs: txt(l[7]), statusEm: fmt(l[8]), statusPor: txt(l[9]),
+    data: dataIso_(l[10]), origem: txt(l[11]).toUpperCase() || 'AUTO', pCodigo: txt(l[12]), pNome: txt(l[13]), pFase: txt(l[14]), pModelo: txt(l[15]), em: fmt(l[16]), por: txt(l[17]),
+    pai: txt(l[18]), modulo: txt(l[19])
+  })).filter(d => d.id);
+}
+
+/** Projeto com documentação: da base (Página6), nunca complementar. Confere o acesso. */
+function exigirProjetoDocs_(mitId) {
+  const id = txt(mitId), u = exigirUsuario_();
+  if (!id) throw new Error("Projeto não informado. Atualize a página e tente de novo.");
+  if (complementaresPorId_()[id]) throw new Error("Projeto complementar não tem controle de documentação: ele fica no projeto principal.");
+  if (!podeVerProjeto_(projetosVisiveis_(u), id)) throw new Error("Você não tem acesso a este projeto.");
+  const p = getProjetos_().find(x => extrairIDLimpo(x.mit013) === id);
+  if (!p) throw new Error("Projeto não encontrado na base. Atualize a página.");
+  return { u: u, id: id, nome: p.cliente && p.cliente !== '-' ? p.cliente : 'Projeto', tipo: txt(p.tipo), p: p };
+}
+const projetoBase_ = id => getProjetos_().find(x => extrairIDLimpo(x.mit013) === id) || null;
+
+/** Inclui no projeto os obrigatórios e "quando aplicável" que faltam (respeitando os produtos). Devolve quantos entraram. */
+function docsFaltando_(id, produtos, catalogo, existentes, tipo) {
+  const tem = {};
+  existentes.forEach(d => { if (d.origem === 'AUTO' || d.origem === 'REMOVIDO') tem[d.docId] = 1; }); // excluído do projeto não volta sozinho
+  const agora = new Date();
+  return catalogo.filter(c => entraSozinho_(obrigDe_(c, tipo)) && produtoServe_(c, produtos) && !tem[c.id])
+    .map(c => [novoId_(), id, c.id, '', 'NAO_INICIADA', obrigDe_(c, tipo) === 'OBRIGATORIO' && !c.grupo ? 'SIM' : '', '', '', '', '', '', 'AUTO', '', '', '', '', agora, 'sistema', '', '']);
+}
+function garantirDocsProjeto_(id, produtos, catalogo, existentes, tipo) {
+  const novas = docsFaltando_(id, produtos, catalogo, existentes, tipo);
+  if (novas.length) {
+    const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO);
+    sh.getRange(Math.max(sh.getLastRow(), 1) + 1, 1, novas.length, CAB_DOCS_PROJETO.length).setValues(novas);
+  }
+  return novas.length;
+}
+function garantirDocsComTrava_(id, tipo) {
+  const catalogo = catalogoDocsRapido_(); // fora da trava: a 1ª leitura pode semear o catálogo (que usa a trava)
+  if (tipo === undefined) { const p = projetoBase_(id); tipo = p ? txt(p.tipo) : ''; }
+  if (!docsFaltando_(id, produtosDe_(id), catalogo, lerDocsProjeto_(id), tipo).length) return 0; // nada a incluir: sem trava
+  return comTrava_(() => garantirDocsProjeto_(id, produtosDe_(id), catalogo, lerDocsProjeto_(id), tipo));
+}
+
+/** Tudo que a aba Documentação precisa (e já inclui os obrigatórios que faltarem, inclusive em projetos antigos). */
+function docsDados(mitId) {
+  const ctx = exigirProjetoDocs_(mitId);
+  garantirDocsComTrava_(ctx.id, ctx.tipo);
+  return montarDocs_(ctx.id, ctx.p);
+}
+
+/** Registro gerado sozinho e nunca mexido (ninguém alterou nada nele). */
+const docIntocado_ = d => d.por === 'sistema' && d.status === 'NAO_INICIADA' && !d.link && !d.obs && !d.titulo && !d.data;
+
+/**
+ * Itens do projeto já com os dados do catálogo. Gerados sozinhos que deixaram de entrar (opcional / inativo) somem se
+ * ninguém mexeu neles; se mexeram, ficam e podem ser excluídos. ocultos = do produto que saiu; obsoletos = os que sumiram.
+ */
+function itensDocs_(linhas, porId, produtos, tipo) {
+  let ocultos = 0, obsoletos = 0;
+  const itens = [], filhos = {}, removidos = [];
+  linhas.forEach(d => { if (d.pai) (filhos[d.pai] = filhos[d.pai] || []).push(d); });
+  linhas.forEach(d => {
+    if (d.pai) return; // módulo: vai dentro do documento pai
+    if (d.origem === 'TERMO') return; // termo de agenda: seção própria (Termos de agenda)
+    if (d.origem === 'REMOVIDO') { // excluído deste projeto (mesmo obrigatório): fora da lista, do progresso e da cobrança
+      const k = porId[d.docId];
+      if (k) removidos.push({ id: d.id, docId: d.docId, codigo: k.codigo, nome: k.nome, fase: k.fase, em: d.em, por: d.por });
+      return;
+    }
+    const c = porId[d.docId], mods = (filhos[d.id] || []).map(m => ({ id: m.id, modulo: m.modulo, status: m.status, titulo: m.titulo, data: m.data, link: m.link, obs: m.obs,
+      statusEm: m.statusEm, statusPor: m.statusPor, em: m.em, por: m.por }));
+    if (d.origem !== 'PERSONALIZADO' && !c) return; // documento tirado do catálogo
+    if (c && d.origem === 'AUTO' && !produtoServe_(c, produtos)) { ocultos++; return; } // produto saiu do projeto
+    const obrig = c ? obrigDe_(c, tipo) : 'OPCIONAL', saiu = d.origem === 'AUTO' && !entraSozinho_(obrig);
+    if (saiu && docIntocado_(d) && !mods.length) { obsoletos++; return; }
+    const base = d.origem === 'PERSONALIZADO'
+      ? { codigo: d.pCodigo, nome: d.pNome, fase: FASES_DOC.indexOf(d.pFase) > -1 ? d.pFase : FASES_DOC[0], produto: 'Todos', envio: '', obrig: 'OPCIONAL', modelo: d.pModelo, grupo: '', ordem: 9999 }
+      : c;
+    // "SIM" gravado sozinho quando o documento era obrigatório e hoje não é (ex.: MIT010 em serviço recorrente): volta a "a definir"
+    let ap = d.origem === 'AUTO' ? d.aplicavel : 'SIM';
+    if (d.origem === 'AUTO' && ap === 'SIM' && d.por === 'sistema' && obrig === 'QUANDO_APLICAVEL' && !base.grupo) ap = '';
+    if (saiu) ap = 'SIM'; // ficou porque alguém usou: conta como adicionado
+    itens.push({ id: d.id, docId: d.docId, codigo: base.codigo, nome: base.nome, fase: base.fase, produto: base.produto, envio: base.envio, obrig: saiu ? 'OPCIONAL' : obrig,
+      grupo: base.grupo, modelo: base.modelo, ordem: base.ordem, origem: saiu ? 'ADICIONADO' : d.origem, titulo: d.titulo, data: d.data, status: mods.length ? statusDosModulos_(mods) : d.status,
+      statusProprio: d.status, aplicavel: ap, link: d.link, obs: d.obs, statusEm: d.statusEm, statusPor: d.statusPor, em: d.em, por: d.por, removivel: true, // obrigatório também: some deste projeto e pode ser restaurado
+      modulos: mods, modsFim: mods.filter(m => m.status === 'FINALIZADA').length });
+  });
+  itens.sort((a, b) => FASES_DOC.indexOf(a.fase) - FASES_DOC.indexOf(b.fase) || a.ordem - b.ordem || (a.origem === 'AUTO' ? -1 : 0) - (b.origem === 'AUTO' ? -1 : 0) || (a.data || '').localeCompare(b.data || ''));
+  removidos.sort((a, b) => FASES_DOC.indexOf(a.fase) - FASES_DOC.indexOf(b.fase) || a.codigo.localeCompare(b.codigo));
+  return { itens: itens, ocultos: ocultos, obsoletos: obsoletos, removidos: removidos };
+}
+
+/** Status do documento com módulos: todos iguais = esse status; misturados = em andamento (finalizado só com todos finalizados). */
+function statusDosModulos_(mods) {
+  const s = mods[0].status;
+  return mods.every(m => m.status === s) ? s : 'EM_ANDAMENTO';
+}
+
+/** Atualização da MIT013 (data da Página6): atrasada = sem data ou mais de DOCS_ATZ_DIAS dias (a mesma regra do ícone dos cards). */
+function atualizacaoMit013_(s) {
+  const iso = dataIso_(txt(s)), hoje = isoDeData_(new Date());
+  if (!iso) return { data: '', dias: null, atrasada: true, texto: 'Sem data de atualização na MIT013' };
+  const dias = Math.round((new Date(hoje + 'T12:00:00') - new Date(iso + 'T12:00:00')) / 86400000), atrasada = dias > DOCS_ATZ_DIAS;
+  return { data: dataBR_(iso), dias: dias, atrasada: atrasada,
+    texto: (atrasada ? 'Atualização atrasada: ' : 'Atualização em dia: ') + 'última em ' + dataBR_(iso) + (dias > 0 ? ' (há ' + dias + ' dia' + (dias === 1 ? '' : 's') + ')' : ' (hoje)') };
+}
+
+/**
+ * Serviço recorrente: dias com agenda (do projeto e dos complementares dele) nos últimos DOCS_COBRANCA_DIAS dias, até hoje,
+ * sem um registro do termo de validação (MIT010) com a mesma data. Não é obrigatório: serve para cobrar.
+ */
+var DOCS_TERMOS_MESES = 12; // termos de agenda: a tela mostra até 12 meses (a cobrança continua nos últimos DOCS_COBRANCA_DIAS)
+const termoOk_ = t => !!t && (t.origem !== 'TERMO' || t.status === 'FINALIZADA'); // registro antigo (por dia) conta como feito
+
+/**
+ * Termos de agenda (MIT010 do serviço recorrente): um termo por analista por dia com agenda no projeto (e nos complementares).
+ * Registro novo: linha ORIGEM=TERMO com a data e o ID do recurso (coluna MÓDULO). Registro antigo de MIT010 com data vale para o dia todo.
+ * faltam (cobrança, últimos DOCS_COBRANCA_DIAS dias): por dia, os analistas sem termo finalizado.
+ * detalhe: também a lista de até DOCS_TERMOS_MESES meses, analista por analista, para a tela.
+ */
+function termosAct_(id, linhas, agendas, compl, recs, detalhe) {
+  const hoje = isoDeData_(new Date()), d0 = new Date(), d1 = new Date();
+  d0.setDate(d0.getDate() - DOCS_COBRANCA_DIAS); d1.setMonth(d1.getMonth() - DOCS_TERMOS_MESES);
+  const iniCob = isoDeData_(d0), iniDet = isoDeData_(d1), ini = detalhe && iniDet < iniCob ? iniDet : iniCob;
+  const ids = {}, ag = {}, porChave = {}, porDia = {};
+  ids[id] = 1;
+  Object.keys(compl).forEach(k => { if (compl[k].principal === id) ids[k] = 1; });
+  agendas.forEach(a => {
+    if (!ids[a[0]] || a[2] < ini || a[2] > hoje) return;
+    const k = a[1] + '|' + a[2], x = ag[k] || (ag[k] = { rec: a[1], data: a[2], minutos: 0 });
+    x.minutos += a[3];
+  });
+  linhas.forEach(d => {
+    if (d.docId !== DOC_MIT010_ACT || !d.data || d.pai) return;
+    if (d.origem === 'TERMO') porChave[d.modulo + '|' + d.data] = d;
+    else if (d.origem !== 'REMOVIDO') porDia[d.data] = d;
+  });
+  const nome = r => (recs[r] || { nome: 'Recurso excluído' }).nome;
+  const termoDe = k => porChave[k] || porDia[ag[k].data] || null;
+  const chaves = Object.keys(ag).sort((a, b) => ag[b].data.localeCompare(ag[a].data) || nome(ag[a].rec).localeCompare(nome(ag[b].rec), 'pt-BR'));
+  const faltamDia = {};
+  let total = 0, feitos = 0;
+  chaves.forEach(k => {
+    const x = ag[k];
+    if (x.data < iniCob) return;
+    total++;
+    if (termoOk_(termoDe(k))) { feitos++; return; }
+    const f = faltamDia[x.data] || (faltamDia[x.data] = { data: x.data, minutos: 0, recursos: [] });
+    f.minutos += x.minutos; f.recursos.push(nome(x.rec));
+  });
+  const faltam = Object.keys(faltamDia).sort().reverse().map(k => { faltamDia[k].recursos.sort((a, b) => a.localeCompare(b, 'pt-BR')); return faltamDia[k]; });
+  const r = { janela: DOCS_COBRANCA_DIAS, dias: total, registrados: feitos, semTermo: total - feitos, faltam: faltam };
+  if (detalhe) {
+    r.meses = DOCS_TERMOS_MESES;
+    r.desde = ini;
+    r.lista = chaves.map(k => {
+      const x = ag[k], t = termoDe(k), rr = recs[x.rec] || {};
+      return { rec: x.rec, nome: nome(x.rec), funcao: txt(rr.funcao), data: x.data, minutos: x.minutos, ok: termoOk_(t),
+        termo: t ? { id: t.id, status: t.status, link: t.link, obs: t.obs, em: t.em, por: t.por, statusEm: t.statusEm, statusPor: t.statusPor, antigo: t.origem !== 'TERMO' } : null };
+    });
+  }
+  return r;
+}
+
+/**
+ * Registra ou altera termos de agenda: itens = [{ recurso, data }] (um ou vários de uma vez, ex.: o mesmo termo para a semana toda).
+ * campos: { link, status, obs } (só os enviados mudam). Colar o link finaliza o termo (se o status não vier junto).
+ */
+function docsTermos(mitId, itens, campos) {
+  const ctx = exigirProjetoDocs_(mitId), u = ctx.u;
+  if (ctx.tipo !== 'ACT') throw new Error("Termos de agenda são do serviço recorrente.");
+  campos = campos || {};
+  const tem = k => Object.prototype.hasOwnProperty.call(campos, k);
+  const vistos = {}, lista = [];
+  (Array.isArray(itens) ? itens : []).forEach(x => {
+    const rec = txt(x && x.recurso), data = dataIso_(x && x.data), k = rec + '|' + data;
+    if (!rec || !data) throw new Error("Agenda inválida. Atualize a aba Documentação.");
+    if (!vistos[k]) { vistos[k] = 1; lista.push({ rec: rec, data: data, k: k }); }
+  });
+  if (!lista.length) throw new Error("Escolha ao menos uma agenda.");
+  if (lista.length > 300) throw new Error("Agendas demais de uma vez (máximo de 300).");
+  const link = tem('link') ? linkDoc_(campos.link, "O link do termo") : null;
+  let status = tem('status') ? txt(campos.status) : null;
+  if (status !== null && STATUS_DOC.indexOf(status) < 0) throw new Error("Status inválido.");
+  if (status === null && link) status = 'FINALIZADA'; // colou o link: termo finalizado
+  const obs = tem('obs') ? seguro_(txt(campos.obs).slice(0, DOCS_MAX_TEXTO)) : null;
+  if (status === null && link === null && obs === null) throw new Error("Nada para salvar.");
+  // só agendas que existem neste projeto (ou nos complementares dele)
+  const compl = complementaresPorId_(), ids = {}, existe = {}, recs = mapaRecursos_();
+  ids[ctx.id] = 1;
+  Object.keys(compl).forEach(k => { if (compl[k].principal === ctx.id) ids[k] = 1; });
+  agendasRapido_().forEach(a => { if (ids[a[0]]) existe[a[1] + '|' + a[2]] = 1; });
+  lista.forEach(x => { if (!existe[x.k]) throw new Error("Não há agenda de " + (recs[x.rec] ? recs[x.rec].nome : 'recurso') + " em " + x.data.split('-').reverse().join('/') + " neste projeto."); });
+  let novos = 0, alterados = 0;
+  comTrava_(() => {
+    const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO), agora = new Date(), atuais = {}, linhas = [];
+    lerDocsProjeto_(ctx.id).forEach(d => { if (d.origem === 'TERMO' && d.docId === DOC_MIT010_ACT) atuais[d.modulo + '|' + d.data] = d; });
+    lista.forEach(x => {
+      const d = atuais[x.k];
+      if (!d) {
+        const st = status || 'NAO_INICIADA', mudou = st !== 'NAO_INICIADA';
+        linhas.push([novoId_(), ctx.id, DOC_MIT010_ACT, '', st, 'SIM', link || '', obs || '', mudou ? agora : '', mudou ? u.email : '', "'" + x.data, 'TERMO', '', '', '', '', agora, u.email, '', x.rec]);
+        novos++;
+        return;
+      }
+      if (status !== null && status !== d.status) { sh.getRange(d._row, 5).setValue(status); sh.getRange(d._row, 9, 1, 2).setValues([[agora, u.email]]); }
+      if (link !== null) sh.getRange(d._row, 7).setValue(link);
+      if (obs !== null) sh.getRange(d._row, 8).setValue(obs);
+      sh.getRange(d._row, 17, 1, 2).setValues([[agora, u.email]]);
+      alterados++;
+    });
+    if (linhas.length) sh.getRange(Math.max(sh.getLastRow(), 1) + 1, 1, linhas.length, CAB_DOCS_PROJETO.length).setValues(linhas);
+  });
+  registrarLog_('Termos de agenda', u.email + ' · ' + ctx.nome + ' · ' + novos + ' novo(s), ' + alterados + ' alterado(s)' + (status ? ' · ' + status : '') + (link ? ' · com link' : '') + ' · ' + ctx.id);
+  const r = montarDocs_(ctx.id, ctx.p);
+  r.msgTermos = (novos + alterados) + ' termo(s) ' + (status === 'FINALIZADA' ? 'finalizado(s)' : 'salvo(s)') + '.';
+  return r;
+}
+
+/** Progresso (mesma regra da tela): só o que se aplica; "a definir" fora; grupo (MIT045) conta uma vez e, sem escolha, como pendente. */
+function progressoDocs_(itens) {
+  let total = 0, feitos = 0, aDefinir = 0;
+  const grupos = {}, pendentes = [], definir = [];
+  itens.forEach(i => {
+    if (i.grupo && i.origem === 'AUTO') { const g = grupos[i.grupo] = grupos[i.grupo] || { sim: [], fase: i.fase }; if (i.aplicavel === 'SIM') g.sim.push(i); return; }
+    if (i.aplicavel === 'NAO') return;
+    if (i.aplicavel !== 'SIM') { aDefinir++; definir.push(i); return; }
+    total++;
+    if (i.status === 'FINALIZADA') feitos++; else pendentes.push(i);
+  });
+  Object.keys(grupos).forEach(k => {
+    const g = grupos[k];
+    if (!g.sim.length) { total++; pendentes.push({ codigo: k.split(' ')[0], nome: k.split(' ').slice(1).join(' ') + ' (escolher Simplificado ou Completo)', fase: g.fase, status: 'NAO_INICIADA', grupo: k }); return; }
+    g.sim.forEach(i => { total++; if (i.status === 'FINALIZADA') feitos++; else pendentes.push(i); });
+  });
+  return { total: total, feitos: feitos, aDefinir: aDefinir, pct: total ? Math.round(feitos / total * 100) : 0, pendentes: pendentes, definir: definir };
+}
+
+function montarDocs_(id, p) {
+  const catalogo = catalogoDocsRapido_(), porId = {}, produtos = produtosDe_(id);
+  p = p || projetoBase_(id) || {};
+  const tipo = txt(p.tipo), linhas = lerDocsProjeto_(id);
+  catalogo.forEach(c => { porId[c.id] = c; });
+  const r = itensDocs_(linhas, porId, produtos, tipo);
+  return {
+    id: id, tipo: tipo, produtos: produtos, opcoesProdutos: PRODUTOS_PROJETO, fases: FASES_DOC, itens: r.itens, ocultosPorProduto: r.ocultos, removidos: r.removidos,
+    mit013: atualizacaoMit013_(p.dataAtualizacao), modulosSugeridos: modulosSugeridos_(linhas),
+    termos: tipo === 'ACT' ? termosAct_(id, linhas, agendasRapido_(), complementaresPorId_(), mapaRecursos_(), true) : null,
+    catalogo: catalogo.filter(c => produtoServe_(c, produtos) && obrigDe_(c, tipo) !== 'INATIVO')
+      .map(c => ({ id: c.id, codigo: c.codigo, nome: c.nome, fase: c.fase, obrig: obrigDe_(c, tipo), produto: c.produto, modelo: c.modelo }))
+  };
+}
+/** Módulos para sugerir: os que o projeto já usa (mais usados primeiro) e depois a lista padrão. */
+function modulosSugeridos_(linhas) {
+  const n = {}, nome = {};
+  linhas.forEach(d => { if (d.pai && d.modulo) { const k = normNome_(d.modulo); n[k] = (n[k] || 0) + 1; nome[k] = nome[k] || d.modulo; } });
+  const usados = Object.keys(n).sort((a, b) => n[b] - n[a] || nome[a].localeCompare(nome[b], 'pt-BR')).map(k => nome[k]);
+  return usados.concat(MODULOS_SUGERIDOS.filter(m => !n[normNome_(m)]));
+}
+const mapaRecursos_ = () => { const m = {}; recursosRapido_().forEach(r => { m[r.id] = r; }); return m; };
+
+/** Linha do registro no projeto (conferindo que é dele). */
+function registroDoc_(id, regId) {
+  const d = lerDocsProjeto_(id).find(x => x.id === txt(regId));
+  if (!d) throw new Error("Documento não encontrado no projeto. Atualize a aba Documentação.");
+  return d;
+}
+const linkDoc_ = (v, rot) => { const s = txt(v); if (!s) return ''; if (!/^https?:\/\/\S+$/i.test(s)) throw new Error(rot + " precisa ser um link (https://...)."); return s.slice(0, 1000); };
+
+/**
+ * Altera um documento do projeto. campos (só os enviados mudam): { status, aplicavel: 'SIM'|'NAO'|'', link, obs, titulo, data }.
+ * Status muda data e usuário da última mudança de status. No grupo do MIT045, marcar um como aplicável marca o outro como não aplicável.
+ */
+function docsSalvar(mitId, regId, campos) {
+  const ctx = exigirProjetoDocs_(mitId), u = ctx.u;
+  campos = campos || {};
+  const tem = k => Object.prototype.hasOwnProperty.call(campos, k);
+  if (tem('status') && STATUS_DOC.indexOf(txt(campos.status)) < 0) throw new Error("Status inválido.");
+  if (tem('aplicavel') && ['SIM', 'NAO', ''].indexOf(txt(campos.aplicavel)) < 0) throw new Error("Escolha Aplicável ou Não aplicável.");
+  const link = tem('link') ? linkDoc_(campos.link, "O link do documento") : null, data = tem('data') ? dataIso_(campos.data) : null;
+  const modulo = tem('modulo') ? txt(campos.modulo).replace(/\s+/g, ' ').slice(0, 60) : null;
+  if (modulo !== null && !modulo) throw new Error("Informe o nome do módulo.");
+  if (tem('data') && txt(campos.data) && !data) throw new Error("Data inválida.");
+  const catalogo = catalogoDocsRapido_();
+  let resumo = '';
+  comTrava_(() => {
+    const d = registroDoc_(ctx.id, regId), c = catalogo.find(x => x.id === d.docId), sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO), agora = new Date();
+    const irmaos = lerDocsProjeto_(ctx.id), mods = irmaos.filter(x => x.pai === d.id);
+    if (d.pai && tem('aplicavel')) throw new Error("Módulo não tem \"aplicável\": use o documento ou exclua o módulo.");
+    // link novo colado (sem status junto): o documento fica finalizado e, se estava "a definir"/não aplicável, passa a aplicável
+    const finalizarPeloLink = !!link && link !== d.link && !tem('status') && !mods.length && d.status !== 'FINALIZADA';
+    if (link && link !== d.link && d.origem === 'AUTO' && !d.pai && d.aplicavel !== 'SIM' && !tem('aplicavel')) campos.aplicavel = 'SIM';
+    if (finalizarPeloLink) campos.status = 'FINALIZADA';
+    if (mods.length && tem('status') && txt(campos.status) !== d.status) throw new Error("Este documento tem módulos: o status vem deles. Mude o status de cada módulo.");
+    if (modulo !== null) {
+      if (!d.pai) throw new Error("Só módulos têm nome de módulo.");
+      if (irmaos.some(x => x.pai === d.pai && x.id !== d.id && normNome_(x.modulo) === normNome_(modulo))) throw new Error("Já existe o módulo " + modulo + " neste documento.");
+      sh.getRange(d._row, 20).setValue(seguro_(modulo));
+      resumo += ' módulo=' + modulo;
+    }
+    if (tem('aplicavel') && d.origem === 'AUTO') {
+      const ap = txt(campos.aplicavel);
+      if (c && obrigDe_(c, ctx.tipo) === 'OBRIGATORIO' && !c.grupo && ap !== 'SIM') throw new Error("Documento obrigatório: sempre se aplica ao projeto.");
+      sh.getRange(d._row, 6).setValue(ap);
+      if (c && c.grupo && ap === 'SIM') // MIT045: o outro do grupo deixa de se aplicar
+        lerDocsProjeto_(ctx.id).filter(x => x.origem === 'AUTO' && x.id !== d.id && (catalogo.find(k => k.id === x.docId) || {}).grupo === c.grupo)
+          .forEach(x => sh.getRange(x._row, 6).setValue('NAO'));
+      resumo += ' aplicável=' + (ap || 'a definir');
+    }
+    if (tem('status') && txt(campos.status) !== d.status) {
+      sh.getRange(d._row, 5).setValue(txt(campos.status));
+      sh.getRange(d._row, 9, 1, 2).setValues([[agora, u.email]]);
+      resumo += ' status=' + txt(campos.status);
+    }
+    if (link !== null) { sh.getRange(d._row, 7).setValue(link); resumo += ' link'; }
+    if (tem('obs')) { sh.getRange(d._row, 8).setValue(seguro_(txt(campos.obs).slice(0, DOCS_MAX_TEXTO))); resumo += ' obs'; }
+    if (tem('titulo')) sh.getRange(d._row, 4).setValue(seguro_(txt(campos.titulo).slice(0, 200)));
+    if (data !== null) sh.getRange(d._row, 11).setValue(data ? "'" + data : '');
+    sh.getRange(d._row, 17, 1, 2).setValues([[agora, u.email]]);
+    const pai = d.pai ? irmaos.find(x => x.id === d.pai) : null;
+    resumo = (c ? c.codigo + ' ' + c.nome : pai ? pai.pCodigo + ' ' + pai.pNome : d.pCodigo + ' ' + d.pNome) + (d.pai ? ' / ' + d.modulo : '') + ' ·' + resumo;
+  });
+  registrarLog_('Documentação alterada', u.email + ' · ' + ctx.nome + ' · ' + resumo + ' · ' + ctx.id);
+  return montarDocs_(ctx.id, ctx.p);
+}
+
+/**
+ * Adiciona um documento ao projeto: d.docId = do catálogo (opcional, ou mais um registro de qualquer documento, ex.: outra ata)
+ * ou d.personalizado = { codigo, nome, fase, modelo }. d.titulo e d.data identificam o registro (opcionais).
+ */
+function docsAdicionar(mitId, d) {
+  const ctx = exigirProjetoDocs_(mitId), u = ctx.u;
+  d = d || {};
+  const titulo = txt(d.titulo).slice(0, 200), data = dataIso_(d.data), link = linkDoc_(d.link, "O link do documento");
+  if (txt(d.data) && !data) throw new Error("Data inválida.");
+  let linha, rot;
+  if (d.personalizado) {
+    const p = d.personalizado, codigo = txt(p.codigo).toUpperCase().slice(0, 20), nome = txt(p.nome).replace(/\s+/g, ' ').slice(0, 200), fase = FASES_DOC.find(f => f === txt(p.fase));
+    if (!codigo) throw new Error("Informe o código do documento (ex.: MIT099).");
+    if (nome.length < 3) throw new Error("Informe o nome do documento.");
+    if (!fase) throw new Error("Escolha a fase do documento.");
+    const modelo = linkDoc_(p.modelo, "O link do modelo");
+    linha = [novoId_(), ctx.id, 'PERSONALIZADO', seguro_(titulo), 'NAO_INICIADA', 'SIM', '', '', '', '', data ? "'" + data : '', 'PERSONALIZADO', seguro_(codigo), seguro_(nome), fase, modelo, new Date(), u.email, '', ''];
+    rot = codigo + ' ' + nome + ' (personalizado)';
+  } else {
+    const c = catalogoDocsRapido_().find(x => x.id === txt(d.docId));
+    if (!c || obrigDe_(c, ctx.tipo) === 'INATIVO') throw new Error("Documento não encontrado no catálogo.");
+    if (!produtoServe_(c, produtosDe_(ctx.id))) throw new Error("Este documento é de " + c.produto + ", que não está nos produtos do projeto.");
+    const doProjeto = lerDocsProjeto_(ctx.id), excluido = doProjeto.find(x => x.docId === c.id && !x.pai && x.origem === 'REMOVIDO');
+    if (excluido && !doProjeto.some(x => x.docId === c.id && !x.pai && x.origem !== 'REMOVIDO')) { const rr = docsRestaurar(mitId, excluido.id); return link ? docsSalvar(mitId, excluido.id, { link: link }) : rr; }
+    const jaTem = doProjeto.some(x => x.docId === c.id && !x.pai && x.origem !== 'REMOVIDO');
+    linha = [novoId_(), ctx.id, c.id, seguro_(titulo), 'NAO_INICIADA', 'SIM', '', '', '', '', data ? "'" + data : '', jaTem ? 'REGISTRO' : 'ADICIONADO', '', '', '', '', new Date(), u.email, '', ''];
+    rot = c.codigo + ' ' + c.nome + (jaTem ? ' (mais um registro)' : '');
+  }
+  if (link) { linha[4] = 'FINALIZADA'; linha[6] = link; linha[8] = new Date(); linha[9] = u.email; rot += ' · com link (finalizado)'; } // já com o link: entra finalizado
+  comTrava_(() => { const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO); sh.getRange(Math.max(sh.getLastRow(), 1) + 1, 1, 1, CAB_DOCS_PROJETO.length).setValues([linha]); });
+  registrarLog_('Documento adicionado', u.email + ' · ' + ctx.nome + ' · ' + rot + ' · ' + ctx.id);
+  const r = montarDocs_(ctx.id, ctx.p);
+  r.novo = linha[0];
+  return r;
+}
+
+/**
+ * Abre um documento do projeto em módulos (árvore): modulos = ['Financeiro', 'Compras'] ou 'Financeiro, Compras'.
+ * Repetidos (no pedido ou já no documento) são ignorados. Cada módulo começa "Não iniciada".
+ */
+function docsAdicionarModulos(mitId, regId, modulos) {
+  const ctx = exigirProjetoDocs_(mitId);
+  const nomes = (Array.isArray(modulos) ? modulos : txt(modulos).split(/[,;\n]+/)).map(m => txt(m).replace(/\s+/g, ' ').slice(0, 60)).filter(Boolean);
+  if (!nomes.length) throw new Error("Informe ao menos um módulo (ex.: Financeiro).");
+  let novos = [], pai = null;
+  comTrava_(() => {
+    const todos = lerDocsProjeto_(ctx.id);
+    pai = todos.find(x => x.id === txt(regId));
+    if (!pai) throw new Error("Documento não encontrado no projeto. Atualize a aba Documentação.");
+    if (pai.pai) throw new Error("Um módulo não se divide em outros módulos: adicione no documento.");
+    if (pai.aplicavel === 'NAO' && pai.origem === 'AUTO') throw new Error("Documento marcado como não aplicável: não recebe módulos.");
+    const ja = {}, vistos = {};
+    todos.filter(x => x.pai === pai.id).forEach(x => { ja[normNome_(x.modulo)] = 1; });
+    nomes.forEach(n => { const k = normNome_(n); if (!ja[k] && !vistos[k]) { vistos[k] = 1; novos.push(n); } });
+    if (!novos.length) throw new Error("Esses módulos já estão neste documento.");
+    if (Object.keys(ja).length + novos.length > DOCS_MAX_MODULOS) throw new Error("No máximo " + DOCS_MAX_MODULOS + " módulos por documento.");
+    const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO), agora = new Date();
+    const linhas = novos.map(n => [novoId_(), ctx.id, pai.docId, '', 'NAO_INICIADA', 'SIM', '', '', '', '', '', 'MODULO', '', '', '', '', agora, ctx.u.email, pai.id, seguro_(n)]);
+    sh.getRange(Math.max(sh.getLastRow(), 1) + 1, 1, linhas.length, CAB_DOCS_PROJETO.length).setValues(linhas);
+  });
+  registrarLog_('Módulos do documento', ctx.u.email + ' · ' + ctx.nome + ' · ' + (pai.origem === 'PERSONALIZADO' ? pai.pCodigo : pai.docId) + ' · ' + novos.join(', ') + ' · ' + ctx.id);
+  return montarDocs_(ctx.id, ctx.p);
+}
+
+/** Remove um documento adicionado (opcional, personalizado ou registro extra). Obrigatórios e "quando aplicável" não saem. */
+function docsRemover(mitId, regId) {
+  const ctx = exigirProjetoDocs_(mitId), catalogoRm = catalogoDocsRapido_();
+  let rot = '';
+  comTrava_(() => {
+    const d = registroDoc_(ctx.id, regId);
+    if (d.origem === 'REMOVIDO') throw new Error("Este documento já foi excluído do projeto.");
+    const c = d.origem === 'AUTO' && !d.pai ? catalogoRm.find(x => x.id === d.docId) : null;
+    const marcar = !!(c && entraSozinho_(obrigDe_(c, ctx.tipo))); // obrigatório/quando aplicável: marca (senão voltaria sozinho)
+    const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO), mods = lerDocsProjeto_(ctx.id).filter(x => x.pai === d.id);
+    if (marcar) { sh.getRange(d._row, 12).setValue('REMOVIDO'); sh.getRange(d._row, 17, 1, 2).setValues([[new Date(), ctx.u.email]]); }
+    apagarLinhas_(sh, (marcar ? [] : [d]).concat(mods).map(x => x._row)); // de baixo para cima, vizinhas juntas
+    rot = d.pai ? 'módulo ' + d.modulo + ' de ' + d.docId : (d.origem === 'PERSONALIZADO' ? d.pCodigo + ' ' + d.pNome : d.docId + (d.titulo ? ' · ' + d.titulo : '')) + (mods.length ? ' (com ' + mods.length + ' módulo(s))' : '');
+  });
+  registrarLog_('Documento removido', ctx.u.email + ' · ' + ctx.nome + ' · ' + rot + ' · ' + ctx.id);
+  return montarDocs_(ctx.id, ctx.p);
+}
+
+/** Volta para o projeto um documento excluído (obrigatório ou "quando aplicável"), com o que já tinha (status, link, observação). */
+function docsRestaurar(mitId, regId) {
+  const ctx = exigirProjetoDocs_(mitId);
+  let rot = '';
+  comTrava_(() => {
+    const d = registroDoc_(ctx.id, regId);
+    if (d.origem !== 'REMOVIDO') throw new Error("Este documento já está no projeto.");
+    const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO);
+    sh.getRange(d._row, 12).setValue('AUTO');
+    sh.getRange(d._row, 17, 1, 2).setValues([[new Date(), ctx.u.email]]);
+    rot = d.docId;
+  });
+  registrarLog_('Documento restaurado', ctx.u.email + ' · ' + ctx.nome + ' · ' + rot + ' · ' + ctx.id);
+  return montarDocs_(ctx.id, ctx.p);
+}
+
+/** Produtos do projeto (seleção múltipla). Documentos de produto que entrou passam a aparecer; de produto que saiu, ficam ocultos. */
+function projetoSalvarProdutos(mitId, produtos) {
+  const ctx = exigirProjetoDocs_(mitId), lista = normalizarProdutos_(produtos), catalogo = catalogoDocsRapido_();
+  comTrava_(() => {
+    gravarProdutos_(ctx.id, lista, ctx.u.email);
+    garantirDocsProjeto_(ctx.id, lista, catalogo, lerDocsProjeto_(ctx.id), ctx.tipo);
+  });
+  registrarLog_('Produtos do projeto', ctx.u.email + ' · ' + ctx.nome + ' · ' + (lista.join(', ') || 'nenhum') + ' · ' + ctx.id);
+  return montarDocs_(ctx.id, ctx.p);
+}
+
+/** Editor: inclui os obrigatórios em todos os projetos da base (os antigos também ganham sozinhos ao abrir a aba). */
+function prepararDocumentosTodos() {
+  soEditor_();
+  const catalogo = lerCatalogoDocs_(), prods = lerProdutos_(), compl = complementaresPorId_();
+  let total = 0, projetos = 0;
+  comTrava_(() => {
+    const todos = lerDocsProjeto_(''), porProj = {};
+    todos.forEach(d => { (porProj[d.mit] = porProj[d.mit] || []).push(d); });
+    getProjetos_().forEach(p => {
+      const id = extrairIDLimpo(p.mit013);
+      if (!id || compl[id]) return;
+      const n = garantirDocsProjeto_(id, prods[id] ? prods[id].produtos : [], catalogo, porProj[id] || [], txt(p.tipo));
+      if (n) { total += n; projetos++; }
+    });
+  });
+  registrarLog_('Documentação preparada', total + ' documento(s) em ' + projetos + ' projeto(s)');
+  return total + " documento(s) obrigatório(s) incluído(s) em " + projetos + " projeto(s).";
+}
+
+/** MIT007 enviada pelo Cockpit: o documento do projeto passa a "Enviada por e-mail" com a data de hoje. Nunca impede o envio. */
+function registrarEnvioMit007_(ref, u) {
+  try {
+    const id = ref && typeof ref === 'object' ? txt(ref.id) : '';
+    if (!id || complementaresPorId_()[id] || !projetoBase_(id)) return;
+    garantirDocsComTrava_(id);
+    const hoje = isoDeData_(new Date());
+    comTrava_(() => {
+      const d = lerDocsProjeto_(id).find(x => x.docId === DOC_MIT007 && x.origem === 'AUTO');
+      if (!d) return;
+      const sh = abaCockpit_(ABA_DOCS_PROJETO, CAB_DOCS_PROJETO), agora = new Date();
+      if (d.status !== 'FINALIZADA' && d.status !== 'ENVIADA_EMAIL') {
+        sh.getRange(d._row, 5).setValue('ENVIADA_EMAIL');
+        sh.getRange(d._row, 9, 1, 2).setValues([[agora, u.email]]);
+      }
+      sh.getRange(d._row, 11).setValue("'" + hoje); // data do último envio
+      sh.getRange(d._row, 17, 1, 2).setValues([[agora, u.email]]);
+    });
+  } catch (e) { registrarLog_('MIT007 não registrada na documentação', String(e.message || e).slice(0, 200)); }
+}
+
+// =========================================================================
+// PAINEL DE DOCUMENTAÇÃO (aba "Documentação" do topo) E COBRANÇA POR E-MAIL
+//  - Projetos da base que a pessoa vê (sem complementares). Obrigatórios que faltam entram de uma vez (uma trava só).
+//  - Cobrança: um e-mail por responsável (vínculos ativos de pessoas com acesso ativo), com as pendências de todos
+//    os projetos dele. Projeto sem ninguém vinculado: vai para quem está cobrando.
+// =========================================================================
+var ROT_STATUS_DOC = { NAO_INICIADA: 'Não iniciada', EM_ANDAMENTO: 'Em andamento', ENVIADA_EMAIL: 'Enviada por e-mail', ENVIADA_ASSINATURA: 'Enviada para assinatura', FINALIZADA: 'Finalizada' };
+
+/** Projetos visíveis com os documentos montados. ids (opcional) = { id: 1 } para limitar. */
+function painelProjetos_(u, ids) {
+  const vis = projetosVisiveis_(u), compl = complementaresPorId_(), catalogo = catalogoDocsRapido_(), prods = lerProdutos_(), vistos = {}, lista = [];
+  getProjetos_().forEach(p => {
+    const id = extrairIDLimpo(p.mit013);
+    if (!id || vistos[id] || compl[id] || (ids && !ids[id]) || !podeVerProjeto_(vis, id, compl)) return;
+    vistos[id] = 1;
+    lista.push({ id: id, p: p, tipo: txt(p.tipo), produtos: prods[id] ? prods[id].produtos : [] });
+  });
+  const agrupa = ls => { const m = {}; ls.forEach(d => { (m[d.mit] = m[d.mit] || []).push(d); }); return m; };
+  let por = agrupa(lerDocsProjeto_(''));
+  if (lista.some(x => docsFaltando_(x.id, x.produtos, catalogo, por[x.id] || [], x.tipo).length)) {
+    comTrava_(() => { const atual = agrupa(lerDocsProjeto_('')); lista.forEach(x => garantirDocsProjeto_(x.id, x.produtos, catalogo, atual[x.id] || [], x.tipo)); });
+    por = agrupa(lerDocsProjeto_(''));
+  }
+  const porId = {}, acessos = {}, resp = {}, agendas = agendasRapido_(), recs = mapaRecursos_(), enc = encerramentosRapido_();
+  catalogo.forEach(c => { porId[c.id] = c; });
+  // encerrado = alguém confirmou "Encerrou" e a data fim da MIT013 ainda é a da confirmação (mesma regra da lista de projetos)
+  const encerrado = x => { const e = enc[x.id]; return !!(e && e.situacao === 'ENCERRADO' && e.dataFim === txt(x.p.dataFim)); };
+  acessosRapido_().forEach(a => { if (a.ativo) acessos[a.email] = a; });
+  vinculosRapido_().forEach(v => { if (v.status === 'ATIVO' && acessos[v.email]) (resp[v.mitId] = resp[v.mitId] || []).push(v.email); });
+  return lista.map(x => {
+    const ls = por[x.id] || [];
+    return {
+      id: x.id, cliente: txt(x.p.cliente) && txt(x.p.cliente) !== '-' ? txt(x.p.cliente) : 'Projeto', codigo: codigoProjeto_(x.p), tipo: x.tipo,
+      cpgp: txt(x.p.cpgp), gpp: txt(x.p.gpp), produtos: x.produtos, mit013: atualizacaoMit013_(x.p.dataAtualizacao), encerrado: encerrado(x), dataFim: txt(x.p.dataFim),
+      termos: x.tipo === 'ACT' ? termosAct_(x.id, ls, agendas, compl, recs) : null,
+      itens: itensDocs_(ls, porId, x.produtos, x.tipo).itens,
+      responsaveis: (resp[x.id] || []).filter((e, i, a) => a.indexOf(e) === i).map(e => ({ email: e, nome: acessos[e].nome, cargo: acessos[e].cargo }))
+    };
+  });
+}
+
+/** Chamado pelo site: tudo do painel de documentação (gráficos e tabela são montados na tela). */
+function docsPainel() {
+  const u = exigirUsuario_();
+  return {
+    hoje: isoDeData_(new Date()), fases: FASES_DOC, atzDias: DOCS_ATZ_DIAS, janelaTermos: DOCS_COBRANCA_DIAS, maxDestinatarios: DOCS_MAX_DEST,
+    projetos: painelProjetos_(u).map(x => Object.assign(x, {
+      itens: x.itens.map(i => ({ docId: i.docId, codigo: i.codigo, nome: i.nome, fase: i.fase, status: i.status, aplicavel: i.aplicavel, obrig: i.obrig, grupo: i.grupo, origem: i.origem, data: i.data, titulo: i.titulo,
+        modulos: (i.modulos || []).map(m => ({ modulo: m.modulo, status: m.status })) }))
+    }))
+  };
+}
+
+/** Pendências por responsável dos projetos escolhidos (só projetos com algo a cobrar). */
+function montarCobranca_(u, ids) {
+  const lista = Array.isArray(ids) ? ids.map(txt).filter(Boolean) : [];
+  if (!lista.length) throw new Error("Escolha ao menos um projeto para cobrar.");
+  if (lista.length > 500) throw new Error("Projetos demais de uma vez.");
+  const filtro = {};
+  lista.forEach(i => { filtro[i] = 1; });
+  const projetos = painelProjetos_(u, filtro), comPend = [], semPend = [];
+  projetos.forEach(x => {
+    const pr = progressoDocs_(x.itens), termos = x.termos ? x.termos.faltam : [];
+    if (pr.pendentes.length || pr.definir.length || x.mit013.atrasada || termos.length) comPend.push(Object.assign(x, { pr: pr, termosFaltam: termos }));
+    else semPend.push(x.cliente + (x.codigo ? ' (' + x.codigo + ')' : ''));
+  });
+  const dest = {};
+  comPend.forEach(x => {
+    const rs = x.responsaveis.length ? x.responsaveis : [{ email: u.email, nome: u.nome, cargo: u.cargo }];
+    rs.forEach(r => {
+      const d = dest[r.email] = dest[r.email] || { email: r.email, nome: r.nome || r.email, cargo: r.cargo || '', projetos: [], semResponsavel: 0 };
+      d.projetos.push(x);
+      if (!x.responsaveis.length) d.semResponsavel++;
+    });
+  });
+  const destinatarios = Object.keys(dest).map(k => dest[k]).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  return { destinatarios: destinatarios, semPendencia: semPend, projetos: comPend.length, naoEncontrados: lista.length - projetos.length };
+}
+
+const assuntoCobranca_ = n => "Documentação pendente (MITs) - " + n + " projeto" + (n === 1 ? '' : 's');
+
+/** E-mail de cobrança de um responsável: { html, texto }. */
+function emailCobranca_(d, mensagem, por) {
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const url = urlCockpit_(), quando = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm'), txtL = [];
+  const li = (t, cor) => `<li style="margin: 0 0 4px;${cor ? ' color: ' + cor + ';' : ''}">${t}</li>`;
+  const modsPend = i => (i.modulos || []).filter(m => m.status !== 'FINALIZADA');
+  const blocos = d.projetos.map(x => {
+    const pr = x.pr, partes = [], tl = [x.cliente + (x.codigo ? ' (' + x.codigo + ')' : '') + ' - ' + pr.feitos + ' de ' + pr.total + ' finalizados (' + pr.pct + '%)'];
+    if (x.mit013.atrasada) { partes.push(`<p style="margin: 8px 0; color: #b91c1c;"><b>MIT013:</b> ${esc(x.mit013.texto)}</p>`); tl.push('  MIT013: ' + x.mit013.texto); }
+    FASES_DOC.forEach(f => {
+      const ps = pr.pendentes.filter(i => i.fase === f);
+      if (!ps.length) return;
+      partes.push(`<p style="margin: 10px 0 4px; font-weight: bold; color: #002233;">${esc(f)}</p><ul style="margin: 0; padding-left: 18px;">` +
+        ps.map(i => li(`<b>${esc(i.codigo)}</b> · ${esc(i.nome)}${i.titulo ? ' (' + esc(i.titulo) + ')' : ''} <span style="color: #64748b;">— ${esc(ROT_STATUS_DOC[i.status] || i.status)}</span>` +
+          (modsPend(i).length ? `<div style="font-size: 12px; color: #475569; margin: 2px 0 0 4px;">Módulos pendentes: ${modsPend(i).map(m => esc(m.modulo) + ' (' + esc(ROT_STATUS_DOC[m.status] || m.status) + ')').join(', ')}</div>` : ''))).join('') + '</ul>');
+      tl.push('  ' + f + ':');
+      ps.forEach(i => tl.push('   - ' + i.codigo + ' ' + i.nome + (i.titulo ? ' (' + i.titulo + ')' : '') + ' - ' + (ROT_STATUS_DOC[i.status] || i.status) +
+        (modsPend(i).length ? ' | módulos pendentes: ' + modsPend(i).map(m => m.modulo + ' (' + (ROT_STATUS_DOC[m.status] || m.status) + ')').join(', ') : '')));
+    });
+    if (pr.definir.length) {
+      partes.push(`<p style="margin: 10px 0 4px; font-weight: bold; color: #002233;">A definir se se aplicam</p><ul style="margin: 0; padding-left: 18px;">` +
+        pr.definir.map(i => li(`<b>${esc(i.codigo)}</b> · ${esc(i.nome)}`)).join('') + '</ul>');
+      tl.push('  A definir: ' + pr.definir.map(i => i.codigo + ' ' + i.nome).join('; '));
+    }
+    if (x.termosFaltam.length) {
+      const mostra = x.termosFaltam.slice(0, 15);
+      partes.push(`<p style="margin: 10px 0 4px; font-weight: bold; color: #002233;">MIT010 (termo de validação) sem registro para agendas dos últimos ${DOCS_COBRANCA_DIAS} dias</p><ul style="margin: 0; padding-left: 18px;">` +
+        mostra.map(t => li(`${dataBR_(t.data)} — ${esc(t.recursos.join(', '))} (${fmtMinutos_(t.minutos)})`)).join('') +
+        (x.termosFaltam.length > mostra.length ? li('e mais ' + (x.termosFaltam.length - mostra.length) + ' dia(s)', '#64748b') : '') + '</ul>');
+      tl.push('  MIT010 sem registro: ' + x.termosFaltam.map(t => dataBR_(t.data)).join(', '));
+    }
+    txtL.push(tl.join('\n'));
+    const cor = pr.pct >= 100 ? '#16a34a' : pr.pct >= 50 ? '#00a3c4' : '#f59e0b';
+    return `<div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; margin: 0 0 14px;">
+      <div style="font-size: 15px; font-weight: bold; color: #002233;">${esc(x.cliente)}${x.codigo ? ` <span style="font-weight: normal; color: #64748b;">(${esc(x.codigo)})</span>` : ''}</div>
+      <div style="font-size: 12px; color: #475569; margin-top: 2px;">${esc(nomeTipo(x.tipo))} · ${pr.feitos} de ${pr.total} documentos finalizados (${pr.pct}%)</div>
+      <div style="height: 6px; background: #e2e8f0; border-radius: 3px; margin-top: 8px;"><div style="height: 6px; width: ${Math.min(100, pr.pct)}%; background: ${cor}; border-radius: 3px;"></div></div>
+      <div style="font-size: 13px; color: #334155;">${partes.join('')}</div></div>`;
+  });
+  const msg = txt(mensagem);
+  const html = `<div style="font-family: Verdana, Arial, sans-serif; background: #f1f5f9; padding: 30px 10px; color: #002233;">
+    <div style="max-width: 640px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-top: 5px solid #00DBFF; border-radius: 8px; overflow: hidden;">
+      <div style="padding: 24px 30px; border-bottom: 1px solid #e2e8f0;">${LOGO_SVG}
+        <div style="font-size: 13px; font-weight: 700; color: #002233; text-transform: uppercase; letter-spacing: 1px; margin-top: 14px;">Documentação das MITs</div>
+        <div style="font-size: 22px; font-weight: bold; margin-top: 4px;">Pendências dos seus projetos</div></div>
+      <div style="padding: 24px 30px; font-size: 14px; line-height: 1.6; color: #334155;">
+        <p style="margin: 0 0 12px;">Olá, <b>${esc(d.nome)}</b>!</p>
+        ${msg ? `<p style="margin: 0 0 14px; white-space: pre-line; border-left: 3px solid #00DBFF; padding-left: 10px;">${esc(msg)}</p>` : ''}
+        <p style="margin: 0 0 16px;">Estes são os documentos que ainda faltam nos projetos em que você está:</p>
+        ${blocos.join('')}
+        ${url ? `<a href="${esc(url)}" style="display: inline-block; margin-top: 6px; padding: 12px 24px; background: #00DBFF; color: #002233; text-decoration: none; border-radius: 6px; font-weight: bold;">Abrir o Cockpit</a>` : ''}
+      </div>
+      <div style="padding: 14px 30px; background: #f8fafc; font-size: 11px; color: #94a3b8;">Enviado por ${esc(por)} pelo ${esc(NOME_APP)} em ${quando}.</div>
+    </div></div>`;
+  const texto = 'Olá, ' + d.nome + '!\n\n' + (msg ? msg + '\n\n' : '') + 'Documentos que ainda faltam nos seus projetos:\n\n' + txtL.join('\n\n') + (url ? '\n\nCockpit: ' + url : '') + '\n\nEnviado por ' + por + '.';
+  return { html: html, texto: texto };
+}
+
+/** Chamado pelo site: quem vai receber e o que vai em cada e-mail (nada é enviado). */
+function docsCobrancaPrevia(ids, mensagem) {
+  const u = exigirUsuario_(), c = montarCobranca_(u, ids), msg = txt(mensagem).slice(0, DOCS_MAX_MSG);
+  return {
+    assunto: assuntoCobranca_(c.projetos), projetos: c.projetos, semPendencia: c.semPendencia, naoEncontrados: c.naoEncontrados, maxDestinatarios: DOCS_MAX_DEST, eu: u.email,
+    destinatarios: c.destinatarios.map(d => ({
+      email: d.email, nome: d.nome, cargo: d.cargo, semResponsavel: d.semResponsavel, html: emailCobranca_(d, msg, u.nome || u.email).html,
+      projetos: d.projetos.map(x => ({ id: x.id, cliente: x.cliente, codigo: x.codigo, pendentes: x.pr.pendentes.length, aDefinir: x.pr.definir.length, mit013Atrasada: x.mit013.atrasada, termos: x.termosFaltam.length }))
+    }))
+  };
+}
+
+/** Chamado pelo site: envia a cobrança. op = { mensagem, copiaParaMim, excluir: [e-mails que não devem receber] }. */
+function docsCobrancaEnviar(ids, op) {
+  const u = exigirUsuario_(), c = montarCobranca_(u, ids);
+  op = op || {};
+  const msg = txt(op.mensagem).slice(0, DOCS_MAX_MSG), fora = {};
+  (Array.isArray(op.excluir) ? op.excluir : []).forEach(e => { fora[txt(e).toLowerCase()] = 1; });
+  const alvo = c.destinatarios.filter(d => !fora[d.email]);
+  if (!alvo.length) throw new Error(c.destinatarios.length ? "Escolha ao menos um destinatário." : "Nenhuma pendência nos projetos escolhidos: nada a cobrar.");
+  if (alvo.length > DOCS_MAX_DEST) throw new Error("No máximo " + DOCS_MAX_DEST + " pessoas por envio. Filtre menos projetos.");
+  const enviados = [], falhas = [], por = u.nome || u.email;
+  alvo.forEach(d => {
+    try {
+      const e = emailCobranca_(d, msg, por), opcoes = { htmlBody: e.html, name: NOME_APP, replyTo: u.email };
+      if (op.copiaParaMim && d.email !== u.email) opcoes.cc = u.email;
+      GmailApp.sendEmail(d.email, assuntoCobranca_(d.projetos.length), e.texto, opcoes);
+      enviados.push(d.email);
+    } catch (e) { falhas.push({ email: d.email, erro: String(e.message || e).slice(0, 150) }); }
+  });
+  registrarLog_('Cobrança de documentação', u.email + ' · ' + enviados.length + ' e-mail(s) · ' + c.projetos + ' projeto(s)' + (enviados.length ? ' · ' + enviados.join(', ') : '') + (falhas.length ? ' · falhas: ' + falhas.map(f => f.email).join(', ') : ''));
+  return {
+    enviados: enviados, falhas: falhas,
+    msg: enviados.length ? "Cobrança enviada para " + enviados.length + " pessoa" + (enviados.length === 1 ? '' : 's') + "." + (falhas.length ? " " + falhas.length + " falhou(aram)." : '') : "Nenhum e-mail enviado: " + falhas.map(f => f.erro).join('; ')
+  };
 }
